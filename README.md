@@ -121,7 +121,17 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
   leaves, or another officer starts filling. An officer tracking the event without the tick also keeps a quiet
   note of them, so ticking it later picks them up. The tab lists the officers filling, how full each raid is, whose
   turn it is (with invites still out, e.g. "22 in, 18 invited: 40 / 40"), the raid marker each raid leader put on themselves, and the last people who asked with what came of it (invited, joined, already in a group, another
-  officer's turn...).
+  officer's turn...). At the top, a line says whether you're ready ("Ready. When it's your turn, HAMR invites
+  whoever asks"), or what's in the way: no lead or assist in your group, or an officer filling with an older HAMR.
+
+- **Which version, and who has it**: the version is beside the game's name at the top of the window. **Who has
+  HAMR?** next to it (or `/hamr who`) lists everyone online with the addon and their version; anyone on an older
+  one is marked "needs the update" (copies older than 0.8.0 can't answer, so they show up once their addon sends
+  anything). When someone has a newer version than yours, the chat says so once.
+
+- **Practice runs**: `/hamr testcap 4` makes raids count as full at 4 for you, so a handful of people can try the
+  hand-over between officers and the waiting list. It lasts until `/reload` (or `/hamr testcap off`), and the RFD tab
+  says PRACTICE while it's on. Everyone testing should type it.
 
 - **Onboarding**: for the officer talking with a recruit. **Nothing is sent for you**: the clan's recruiting is
   people talking to people. When a recruit whispers you, they're listed on the left with their race (orange when
@@ -165,4 +175,6 @@ Herald and above, unless changed), the keyword itself (RFD unless changed), and 
 - `/hamr done`: which events' notes were updated, and by whom
 - `/hamr minimap`: hide or show the minimap button
 - `/hamr options`: open the options
+- `/hamr who`: everyone online with HAMR, and their version
+- `/hamr testcap 4`: practice run, raids full at 4 until /reload (`/hamr testcap off`)
 - `/hamr help`: list these

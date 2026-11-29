@@ -981,7 +981,8 @@ local function announceFill(force)
   local turned = (n >= RAID_MAX) ~= (sentFill.n >= RAID_MAX)          -- just filled up, or has room again: say so now
   if turned and n >= RAID_MAX then filledAt = t end
   if force or turned or t - sentFill.at >= 30 or ((n ~= sentFill.n or icon ~= sentFill.icon) and t - sentFill.at >= 3) then
-    send(table.concat({ "F", e.id, me(), n, icon, inRaid }, "\t"), "GUILD")
+    local wire = n >= RAID_MAX and 40 or n          -- with a test cap, full is said as 40: full for everyone, capped or not
+    send(table.concat({ "F", e.id, me(), wire, icon, inRaid }, "\t"), "GUILD")
     sentFill = { id = e.id, n = n, icon = icon, at = t }
   end
   drainWaiting(e)
@@ -1603,10 +1604,10 @@ fillWho:SetWidth(552)
 fillWho:SetJustifyH("LEFT")
 fillWho:SetJustifyV("TOP")
 local askHead = fill:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-askHead:SetPoint("TOPLEFT", 0, -122)
+askHead:SetPoint("TOPLEFT", fillWho, "BOTTOMLEFT", 0, -14)          -- below however many lines the officers take
 askHead:SetText("Who asked")
 local askText = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-askText:SetPoint("TOPLEFT", 0, -140)
+askText:SetPoint("TOPLEFT", askHead, "BOTTOMLEFT", 0, -6)
 askText:SetWidth(552)
 askText:SetJustifyH("LEFT")
 askText:SetJustifyV("TOP")
@@ -1632,15 +1633,32 @@ local function drawFill()
     fillTick:Show(); fillTickLabel:Show()
   end
   local lines = {}
+  if RAID_MAX < 40 then
+    lines[#lines + 1] = ORANGE .. "PRACTICE: raids count as full at " .. RAID_MAX .. ". /hamr testcap off (or /reload) for the real thing.|r"
+  end
+  if e and rfdOn(e) then           -- is this officer set to take asks?
+    if ns.raidInvites == false then
+      lines[#lines + 1] = ORANGE .. "Raid invites are off in HAMR's options: HAMR won't invite anyone.|r"
+    elseif IsInGroup() and not canInvite() then
+      lines[#lines + 1] = ORANGE .. "You can't invite in this group: you need to lead it, or have assist.|r"
+    elseif ns.isOld and next(fillers[e.id] or {}) and (function() for _, f in ipairs(fillersOf(e)) do if ns.isOld(f.name) then return true end end end)() then
+      lines[#lines + 1] = ORANGE .. "An officer below has an older HAMR: their raid may take more than its share. Ask them to update.|r"
+    else
+      lines[#lines + 1] = GREEN .. "Ready. When it's your turn, HAMR invites whoever asks; nothing else to do.|r"
+    end
+  end
   if e then
     local duty = onDuty(e)
     for _, f in ipairs(fillersOf(e)) do
       local turn = duty == f
       local out = (f.inRaid and f.inRaid < f.count) and (f.count - math.max(1, f.inRaid)) or 0      -- invites out
+      local shown = math.min(f.count, RAID_MAX)
+      out = math.min(out, math.max(0, shown - math.max(1, f.inRaid or 0)))
       lines[#lines + 1] = iconText(f.icon) .. (turn and GREEN or (f.count >= RAID_MAX and GREY or "|cffffffff")) .. f.name .. "|r" .. GREY .. "   "
-                          .. (out > 0 and (math.max(1, f.inRaid) .. " in, " .. out .. " invited: " .. f.count) or f.count) .. " / " .. RAID_MAX
+                          .. (out > 0 and (math.max(1, f.inRaid) .. " in, " .. out .. " invited: " .. shown) or shown) .. " / " .. RAID_MAX
                           .. (f.count >= RAID_MAX and "   full" or "") .. "|r" .. (turn and (GREEN .. "   filling now: guild chat asks go here|r") or "")
                           .. (isMe(f.name) and (GREY .. "   (you)|r") or "")
+                          .. ((ns.isOld and ns.isOld(f.name)) and (ORANGE .. "   older HAMR: needs the update|r") or "")
     end
     if #lines == 0 then lines[1] = GREY .. "Nobody is filling for it. Tick \"Fill raids for it\" to start: your raid takes the asks.|r" end
     local wait = waitingFor(e)
@@ -1669,6 +1687,12 @@ local function showFill()
   drawFill()
 end
 local fillTab = ns.addTab("rfd", "RFD", function() showFill() end)
+-- /hamr testcap: for a practice run with a handful of people, raids count as full at n (nil: 40). Not saved.
+function ns.setTestCap(n)
+  RAID_MAX = n or 40
+  announceFill(true)
+  drawFill()
+end
 local redrawFill = draw
 draw = function() redrawFill(); drawFill() end
 

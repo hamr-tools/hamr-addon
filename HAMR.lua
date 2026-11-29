@@ -11,6 +11,8 @@ local GAME = (WOW_PROJECT_ID and WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_
 local GAME_LABEL = GAME == "retail" and "Retail" or "Forever"
 local ADDON_NAME, ns = ...
 ADDON_NAME, ns = ADDON_NAME or "HAMR", ns or {}      -- ns is shared with the addon's other files (Onboarding.lua)
+local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+local VERSION = (getMeta and getMeta(ADDON_NAME, "Version")) or "?"          -- from HAMR.toc
 local ICON = "Interface\\AddOns\\" .. ADDON_NAME .. "\\icon"
 local KINDS = { { key = "cta", label = "CTA", pattern = "[Cc][Tt][Aa]" }, { key = "hw", label = "HW", pattern = "[Hh][Ww]" } }
 
@@ -153,7 +155,16 @@ title:SetPoint("LEFT", crest, "RIGHT", 8, 0)
 title:SetText("HAMR Tools")
 local gameTag = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 gameTag:SetPoint("LEFT", title, "RIGHT", 8, -1)
-gameTag:SetText(GAME_LABEL)
+gameTag:SetText(GAME_LABEL .. "   v" .. VERSION)
+-- "Who has HAMR?", beside the version: everyone online with the addon, and which version.
+local whoLink = CreateFrame("Button", nil, frame)
+whoLink:SetPoint("LEFT", gameTag, "RIGHT", 14, 0)
+whoLink:SetSize(110, 16)
+local whoLinkText = whoLink:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+whoLinkText:SetPoint("LEFT")
+whoLinkText:SetText("Who has HAMR?")
+whoLink:SetScript("OnEnter", function() whoLinkText:SetTextColor(1, 1, 1) end)
+whoLink:SetScript("OnLeave", function() whoLinkText:SetTextColor(1, 0.82, 0) end)
 local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
 close:SetPoint("TOPRIGHT", -6, -6)
 
@@ -488,16 +499,125 @@ local function recentApplied(limit)
   return list
 end
 
+---------------------------------------------------------------------------------------------------------------------
+-- Who has HAMR, and which version. A copy logging in sends its version with Q; the others answer with theirs (V), all
+-- in guild, so everyone's list fills in. "Who has HAMR?" asks again (WHO). Versions before 0.8.0 don't say theirs:
+-- anyone heard from without a version is one of those. A newer version than ours is said once in chat.
+
+local function versionParts(v) local t = {} for n in tostring(v or ""):gmatch("%d+") do t[#t + 1] = tonumber(n) end return t end
+local function newer(a, b)              -- is version a newer than b?
+  local x, y = versionParts(a), versionParts(b)
+  for i = 1, math.max(#x, #y) do
+    local p, q = x[i] or 0, y[i] or 0
+    if p ~= q then return p > q end
+  end
+  return false
+end
+local peers = {}                 -- short name -> { name, version (nil: before 0.8.0), at }
+local toldNewer, lastV = nil, -100
+local drawWho
+local function answerVersion()           -- one answer covers several asks close together
+  if GetTime() - lastV < 10 then return end
+  lastV = GetTime()
+  C_Timer.After(math.random() * 4, function() sendAddon("V\t" .. VERSION, "GUILD") end)
+end
+local function seePeer(sender, version)
+  local name = shortName(sender or "")
+  if name == "" or name == UnitName("player") then return end
+  local p = peers[name] or { name = name }
+  if version and version ~= "" then p.version = version:sub(1, 12) end
+  p.at = GetTime()
+  peers[name] = p
+  if p.version and newer(p.version, VERSION) and not (toldNewer and not newer(p.version, toldNewer)) then
+    toldNewer = p.version
+    say(ORANGE .. "A newer HAMR is out: " .. p.version .. " (" .. name .. " has it). Yours is " .. VERSION
+        .. ". Update it the way you installed it, then type /reload.|r")
+    gameTag:SetText(GAME_LABEL .. "   v" .. VERSION .. ORANGE .. "  (" .. p.version .. " is out)|r")
+  end
+  if drawWho then drawWho() end
+end
+function ns.peerVersion(name)          -- our version for ourselves; nil when they have one from before 0.8.0
+  name = shortName(firstWord(name or ""))
+  if name == UnitName("player") then return VERSION end
+  return peers[name] and peers[name].version
+end
+function ns.isOld(name)                 -- heard from, and older than ours
+  name = shortName(firstWord(name or ""))
+  if name == UnitName("player") then return false end
+  local p = peers[name]
+  return p ~= nil and (not p.version or newer(VERSION, p.version))
+end
+
+local who = CreateFrame("Frame", nil, frame)
+who:SetPoint("TOPLEFT", 24, -146)
+who:SetPoint("BOTTOMRIGHT", -24, 54)
+who:Hide()
+table.insert(ns.panels, who)
+local whoText = who:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+whoText:SetPoint("TOPLEFT")
+whoText:SetWidth(552)
+whoText:SetJustifyH("LEFT")
+whoText:SetJustifyV("TOP")
+local lastWho = -100
+local function askWho()
+  if GetTime() - lastWho < 15 then return end
+  lastWho = GetTime()
+  sendAddon("WHO\t" .. VERSION, "GUILD")
+end
+drawWho = function()
+  if not who:IsVisible() then return end
+  local list = {}
+  for _, p in pairs(peers) do list[#list + 1] = p end
+  table.sort(list, function(a, b) return lower(a.name) < lower(b.name) end)
+  local lines = { GOLD .. UnitName("player") .. "|r   " .. VERSION .. GREY .. "   (you)|r" }
+  local old = 0
+  for _, p in ipairs(list) do
+    local mins = math.floor((GetTime() - p.at) / 60)
+    local seen = GREY .. "   " .. (mins < 1 and "just now" or (mins .. " min ago")) .. "|r"
+    if not p.version then
+      old = old + 1
+      lines[#lines + 1] = "|cffffffff" .. p.name .. "|r   " .. ORANGE .. "an older version: needs the update|r" .. seen
+    elseif newer(VERSION, p.version) then
+      old = old + 1
+      lines[#lines + 1] = "|cffffffff" .. p.name .. "|r   " .. ORANGE .. p.version .. ": needs the update|r" .. seen
+    else
+      lines[#lines + 1] = "|cffffffff" .. p.name .. "|r   " .. GREEN .. p.version .. "|r" .. seen
+    end
+  end
+  if #list == 0 then lines[#lines + 1] = GREY .. "Nobody else yet. Answers take a few seconds.|r" end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = (old > 0 and (ORANGE .. old .. " need the update.|r ") or "")
+                      .. GREY .. (1 + #list) .. " with HAMR. Copies older than 0.8.0 can't answer: they show up here once their addon sends"
+                      .. " anything (logging in, tracking a raid, filling).|r"
+  whoText:SetText(table.concat(lines, "\n"))
+end
+local function showWho()
+  open("who", "Everyone online with HAMR, and their version. Everyone filling raids together should have the same one.")
+  who:Show()
+  askWho()
+  drawWho()
+  action:SetText("Ask again")
+  action:SetScript("OnClick", function() lastWho = -100; askWho(); drawWho() end)
+  action:Show()
+end
+whoLink:SetScript("OnClick", showWho)
+
 local comms = CreateFrame("Frame")
 comms:RegisterEvent("CHAT_MSG_ADDON")
 comms:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
   if event ~= "CHAT_MSG_ADDON" or prefix ~= PREFIX or type(message) ~= "string" then return end
   local p = split(message)
   local fromMe = shortName(sender or "") == UnitName("player")
-  if p[1] == "A" then
+  if not fromMe then seePeer(sender, (p[1] == "Q" or p[1] == "V" or p[1] == "WHO") and p[2] or nil) end
+  if p[1] == "V" then return
+  elseif p[1] == "WHO" then
+    if not fromMe then answerVersion() end
+    return
+  elseif p[1] == "A" then
     remember(p[2], p[3], p[4], p[5], p[6])
   elseif p[1] == "Q" then      -- someone just logged in
     if fromMe then return end
+    answerVersion()
     for _, r in ipairs(recentApplied(5)) do sendAddon(wireRecord(r), "WHISPER", sender) end
     if ns.onQuery then ns.onQuery(sender) end
   elseif ns.onEventMessage and not fromMe then       -- Events.lua's: events, who's on them, raid sizes
@@ -511,7 +631,7 @@ function ns.startComms()
   for key, r in pairs(applied()) do         -- forget events done more than 60 days ago
     if type(r) ~= "table" or (now() - (r.at or 0)) > 60 * 86400 then applied()[key] = nil end
   end
-  C_Timer.After(15, function() sendAddon("Q", "GUILD") end)
+  C_Timer.After(15, function() sendAddon("Q\t" .. VERSION, "GUILD") end)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1228,6 +1348,16 @@ SlashCmdList.HAMR = function(msg)
   elseif command == "welcome" then showTab("welcome")
   elseif command == "events" then showTab("events")
   elseif command == "options" then ns.openOptions()
+  elseif command == "who" then showWho()
+  elseif command:match("^testcap") then
+    local n = tonumber(command:match("(%d+)"))
+    if n and n >= 2 and n < 40 then
+      ns.setTestCap(n)
+      say(ORANGE .. "Testing: raids count as full at " .. n .. " for you until you /reload (or /hamr testcap off). Everyone testing should do the same.|r")
+    else
+      ns.setTestCap(nil)
+      say("Raids count as full at 40 again.")
+    end
   elseif command == "done" then
     local list = recentApplied(10)
     if #list == 0 then say("No event's notes recorded as done yet.") end
@@ -1243,6 +1373,8 @@ SlashCmdList.HAMR = function(msg)
     say("/hamr done - which events' notes have been updated, and by whom")
     say("/hamr minimap - hide or show the minimap button")
     say("/hamr options - window opacity, size and more (also under Options > AddOns > HAMR)")
+    say("/hamr who - everyone online with HAMR, and their version")
+    say("/hamr testcap 4 - for a practice run: raids count as full at 4 until you /reload (/hamr testcap off)")
   end
 end
 
@@ -1250,6 +1382,7 @@ end
 ns.frame, ns.open, ns.status, ns.hint, ns.action, ns.second = frame, open, status, hint, action, second
 ns.showText = showText
 ns.applyOptions = applyOptions
+ns.VERSION, ns.newer = VERSION, newer
 ns.sendAddon = sendAddon
 ns.say, ns.db, ns.now, ns.trim, ns.lower, ns.shortName = say, db, now, trim, lower, shortName
 ns.GAME, ns.ORANGE, ns.GREY, ns.GOLD, ns.GREEN = GAME, ORANGE, GREY, GOLD, GREEN
