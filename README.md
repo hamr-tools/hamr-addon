@@ -134,9 +134,10 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
   says PRACTICE while it's on. Everyone testing should type it.
 
 - **Onboarding**: for the officer talking with a recruit. **Nothing is sent for you**: the clan's recruiting is
-  people talking to people. When a recruit whispers you, they're listed on the left with their race (orange when
-  they're not a dwarf); guild members are hidden unless "Show guild members" is ticked. Or press "Use my target".
-  **Reply** opens your chat box to them, and you write it. **Talking points** are your own reminders (reword
+  people talking to people. When a recruit whispers you, they're listed on the left with their race (green for a
+  dwarf, orange otherwise); guild members are hidden unless "Show guild members" is ticked. Or press "Use my target".
+  **Reply** opens your chat box to them, and you write it. **Put in chat** does the same with the
+  clan's Discord link already typed (change the link in the box beside it); you press Enter to send it. **Talking points** are your own reminders (reword
   them as you like), ticked as you cover them in conversation, and **Notes** are yours too. Then **Guild invite**.
   Each recruit ends with an outcome: **Joined** is recorded by itself once someone you invited is in the guild
   roster; **Didn't join** records a no; **Not a recruit** just takes someone off the list. Anyone you'd talked

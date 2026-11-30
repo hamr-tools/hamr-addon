@@ -90,7 +90,7 @@ local function raceLine(p, member)
   local line
   if not p.race then line = GREY .. "race unknown|r"
   elseif isDwarf(p.raceKey) then line = GREEN .. p.race .. "|r"
-  else line = ORANGE .. p.race .. ": not a dwarf|r" end
+  else line = ORANGE .. p.race .. "|r" end        -- the colour says it: green for a dwarf
   return member and (line .. GREY .. " · in the guild|r") or line
 end
 
@@ -202,14 +202,24 @@ for i, pt in ipairs(POINTS) do
   points[i] = row
 end
 
+-- The clan's Discord link, put in the chat box to them for the officer to send (or not). Editable, for other guilds.
+local DISCORD = "https://discord.gg/clan-battlehammer"
+local discordLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+discordLabel:SetPoint("TOPLEFT", 166, -166)
+discordLabel:SetText("Discord link")
+local discordBox = textBox(240, -162, 202)
+discordBox:SetScript("OnTextChanged", function(self, typed) if typed then store().discord = ns.trim(self:GetText()) end end)
+local toChat = button(104, "Put in chat")
+toChat:SetPoint("LEFT", discordBox, "RIGHT", 6, 0)
+
 local notesLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-notesLabel:SetPoint("TOPLEFT", 166, -166)
+notesLabel:SetPoint("TOPLEFT", 166, -196)
 notesLabel:SetText("Notes " .. GREY .. "· for you: what they play, when, who brought them|r")
-local notes = textBox(166, -182, 386)
+local notes = textBox(166, -212, 386)
 notes:SetScript("OnTextChanged", function(self, typed) if typed and focus then focus.note = self:GetText() end end)
 
 local invite = button(130, "Guild invite")
-invite:SetPoint("TOPLEFT", 166, -222)
+invite:SetPoint("TOPLEFT", 166, -252)
 local declined = button(110, "Didn't join")
 declined:SetPoint("LEFT", invite, "RIGHT", 6, 0)
 local notRecruit = button(110, "Not a recruit")
@@ -259,6 +269,7 @@ draw = function()
     row.check:SetChecked(covered[row.key] == true)
     enable(row.check, focus)
   end
+  setBox(discordBox, store().discord or DISCORD)
   setBox(notes, focus and focus.note or "")
   enable(notes, focus)
   enable(reply, focus)
@@ -273,6 +284,21 @@ reply:SetScript("OnClick", function()
   if not focus then return end
   if ChatFrame_SendTell then ChatFrame_SendTell(focus.name)
   elseif ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(focus.name) end
+end)
+
+-- Like Reply, with the link already typed: the officer still presses Enter, so nothing is sent for them.
+toChat:SetScript("OnClick", function()
+  local link = store().discord
+  if not link or link == "" then link = DISCORD end
+  if focus then
+    if ChatFrame_SendTell then ChatFrame_SendTell(focus.name)
+    elseif ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(focus.name) end
+    local box = (ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()) or (ChatEdit_ChooseBoxForSend and ChatEdit_ChooseBoxForSend())
+    if box then box:Insert(link) end
+  elseif ChatFrame_OpenChat then
+    ChatFrame_OpenChat(link)
+  end
+  ns.status:SetText("The link is in your chat box" .. (focus and (", to " .. focus.name) or "") .. ". Press Enter to send it, or Escape not to.")
 end)
 
 invite:SetScript("OnClick", function()
