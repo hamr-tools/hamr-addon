@@ -123,6 +123,9 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
   turn it is (with invites still out, e.g. "22 in, 18 invited: 40 / 40"), the raid marker each raid leader put on themselves, and the last people who asked with what came of it (invited, joined, already in a group, another
   officer's turn...). At the top, a line says whether you're ready ("Ready. When it's your turn, HAMR invites
   whoever asks"), or what's in the way: no lead or assist in your group, or an officer filling with an older HAMR.
+  **Layers:** beside each other officer it says **same layer as you**, **another layer**, or **in another zone**
+  (layers can only be compared within one zone). HAMR reads your layer from any NPC you target or mouse over, or
+  whose nameplate shows; until it has one, the tab says so. It can't number the layers, only tell same from not.
 
 - **Which version, and who has it**: the version is beside the game's name at the top of the window. **Who has
   HAMR?** next to it (or `/hamr who`) lists everyone online with the addon and their version; anyone on an older
@@ -137,7 +140,8 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
   people talking to people. When a recruit whispers you, they're listed on the left with their race (green for a
   dwarf, orange otherwise); guild members are hidden unless "Show guild members" is ticked. Or press "Use my target".
   **Reply** opens your chat box to them, and you write it. **Put in chat** does the same with the
-  clan's Discord link already typed (change the link in the box beside it); you press Enter to send it. **Talking points** are your own reminders (reword
+  clan's Discord link already typed (change the link in the box beside it): to the recruit picked in the list, or
+  with nobody picked, to the player you're targeting; you press Enter to send it. **Talking points** are your own reminders (reword
   them as you like), ticked as you cover them in conversation, and **Notes** are yours too. Then **Guild invite**.
   Each recruit ends with an outcome: **Joined** is recorded by itself once someone you invited is in the guild
   roster; **Didn't join** records a no; **Not a recruit** just takes someone off the list. Anyone you'd talked

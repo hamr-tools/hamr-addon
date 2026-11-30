@@ -286,19 +286,24 @@ reply:SetScript("OnClick", function()
   elseif ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(focus.name) end
 end)
 
--- Like Reply, with the link already typed: the officer still presses Enter, so nothing is sent for them.
+-- Like Reply, with the link already typed: the officer still presses Enter, so nothing is sent for them. It goes to the
+-- recruit picked in the list; with nobody picked, to the player you're targeting; with neither, the plain chat box.
 toChat:SetScript("OnClick", function()
   local link = store().discord
   if not link or link == "" then link = DISCORD end
-  if focus then
-    if ChatFrame_SendTell then ChatFrame_SendTell(focus.name)
-    elseif ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(focus.name) end
+  local to = focus and focus.name
+  if not to and UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player") then
+    to = (GetUnitName and GetUnitName("target", true)) or UnitName("target")
+  end
+  if to then
+    if ChatFrame_SendTell then ChatFrame_SendTell(to)
+    elseif ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(to) end
     local box = (ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()) or (ChatEdit_ChooseBoxForSend and ChatEdit_ChooseBoxForSend())
     if box then box:Insert(link) end
   elseif ChatFrame_OpenChat then
     ChatFrame_OpenChat(link)
   end
-  ns.status:SetText("The link is in your chat box" .. (focus and (", to " .. focus.name) or "") .. ". Press Enter to send it, or Escape not to.")
+  ns.status:SetText("The link is in your chat box" .. (to and (", to " .. to) or "") .. ". Press Enter to send it, or Escape not to.")
 end)
 
 invite:SetScript("OnClick", function()

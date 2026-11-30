@@ -14,8 +14,9 @@
 --   P  id  name,name*,...                                            people seen (* had raid assist): lists only grow
 --   R  id  raid  name,name,...                                       who was in one of its raids ("Name:time"): grows
 --   L  id  leader  count  raid                                       a tracked raid's size now (0: closed), every minute
---   F  id  officer  count  marker  in                                an officer filling raids for it (-1: stopped):
---                                                                      count is in the raid + invites out, in is in it
+--   F  id  officer  count  marker  in  layer                         an officer filling raids for it (-1: stopped):
+--                                                                      count is in the raid + invites out, in is in it,
+--                                                                      layer "zone:uid" from a creature's id (blank: unknown)
 --   W  id  name,name,...                                             taken off the waiting list (invited)
 --   H  id  name,name,...                                             asked, didn't fit in a full raid: waiting
 -- An addon that logs in asks with Q (HAMR.lua); the others whisper it what's open or changed lately. Messages go out
@@ -869,14 +870,68 @@ end
 -- of them: the fullest raid that still has room (ties: the name first in the alphabet), so raids fill one after
 -- another and the next officer takes over when one is full. A whisper is for the officer whispered.
 local FILL_FRESH = 75
-local fillers = {}                -- event id -> name key -> { name, count, icon, at }
-local function setFiller(id, name, n, icon, inRaid)
+
+-- Which layer you're on, read from a creature's id ("Creature-0-server-instance-zoneUID-npc-spawn"): everyone on the
+-- same layer of a zone sees the same zoneUID on its creatures, another layer a different one. Read from your target,
+-- mouseover and nameplates; it's for the zone it was read in, and forgotten after LAYER_FOR seconds, on a zone change
+-- and on joining or leaving a group (the game moves you to the group's layer). Sent as F's 7th field, "zone:uid".
+-- It can't say which layer (1, 2...), only whether two officers in the same zone share one.
+local LAYER_FOR = 600
+local layer = nil                 -- { zone, uid, at }
+local function zoneNow()
+  if IsInInstance and IsInInstance() then return nil end
+  local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  if map then return tostring(map) end
+  local text = GetRealZoneText and GetRealZoneText()
+  return (text and text ~= "") and text:gsub("[:\t]", "") or nil
+end
+local function myLayer()
+  if layer and (GetTime() - layer.at > LAYER_FOR or layer.zone ~= zoneNow()) then layer = nil end
+  return layer
+end
+local function layerWire()
+  local l = myLayer()
+  return l and (l.zone .. ":" .. l.uid) or ""
+end
+local function readLayer(unit)
+  local guid = UnitGUID and UnitGUID(unit)
+  local uid = type(guid) == "string" and guid:match("^Creature%-%d+%-%d+%-%d+%-(%d+)%-")
+  local zone = uid and zoneNow()
+  if not zone then return end
+  local was = layer and layer.uid
+  layer = { zone = zone, uid = uid, at = GetTime() }
+  if was ~= uid and ns.announceFill then ns.announceFill() end
+end
+local layerWatch = CreateFrame("Frame")
+for _, ev in ipairs({ "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED", "ZONE_CHANGED_NEW_AREA",
+                      "PLAYER_ENTERING_WORLD", "GROUP_JOINED", "GROUP_LEFT" }) do
+  pcall(layerWatch.RegisterEvent, layerWatch, ev)          -- one a client doesn't have is skipped
+end
+layerWatch:SetScript("OnEvent", function(_, event, unit)
+  if event == "PLAYER_TARGET_CHANGED" then readLayer("target")
+  elseif event == "UPDATE_MOUSEOVER_UNIT" then readLayer("mouseover")
+  elseif event == "NAME_PLATE_UNIT_ADDED" then if unit then readLayer(unit) end
+  else layer = nil end
+end)
+-- Another officer's layer next to yours: "same", "other" (same zone, another layer), "zone" (elsewhere) or nil.
+local function layerVs(f)
+  local l = myLayer()
+  if not (l and f.uid) or GetTime() - (f.layerAt or 0) > LAYER_FOR then return nil end
+  if f.uid == l.uid then return "same" end
+  return f.zone == l.zone and "other" or "zone"
+end
+
+local fillers = {}                -- event id -> name key -> { name, count, icon, at, zone, uid }
+local function setFiller(id, name, n, icon, inRaid, where)
   if not (id and name) then return end
   fillers[id] = fillers[id] or {}
   icon, inRaid = tonumber(icon), tonumber(inRaid)
   if (tonumber(n) or -1) < 0 then fillers[id][nameKey(name)] = nil
-  else fillers[id][nameKey(name)] = { name = name, count = tonumber(n), icon = (icon and icon >= 1 and icon <= 8) and icon or nil,
-                                      inRaid = inRaid, at = GetTime() } end
+  else
+    local zone, uid = tostring(where or ""):match("^([^:]+):(%d+)$")
+    fillers[id][nameKey(name)] = { name = name, count = tonumber(n), icon = (icon and icon >= 1 and icon <= 8) and icon or nil,
+                                   inRaid = inRaid, at = GetTime(), zone = zone, uid = uid, layerAt = uid and GetTime() or nil }
+  end
 end
 -- The marker (star, skull...) on your raid's leader: officers mark themselves so people can tell the raids apart.
 local function leaderIcon()
@@ -976,14 +1031,16 @@ local function announceFill(force)
   local n = math.min(RAID_MAX, committed(e))
   local inRaid = IsInGroup() and GetNumGroupMembers() or 0
   local icon = leaderIcon()
-  setFiller(e.id, me(), n, icon, inRaid)
+  local where = layerWire()
+  setFiller(e.id, me(), n, icon, inRaid, where)
   local t = GetTime()
   local turned = (n >= RAID_MAX) ~= (sentFill.n >= RAID_MAX)          -- just filled up, or has room again: say so now
   if turned and n >= RAID_MAX then filledAt = t end
-  if force or turned or t - sentFill.at >= 30 or ((n ~= sentFill.n or icon ~= sentFill.icon) and t - sentFill.at >= 3) then
+  if force or turned or t - sentFill.at >= 30
+     or ((n ~= sentFill.n or icon ~= sentFill.icon or where ~= sentFill.where) and t - sentFill.at >= 3) then
     local wire = n >= RAID_MAX and 40 or n          -- with a test cap, full is said as 40: full for everyone, capped or not
-    send(table.concat({ "F", e.id, me(), wire, icon, inRaid }, "\t"), "GUILD")
-    sentFill = { id = e.id, n = n, icon = icon, at = t }
+    send(table.concat({ "F", e.id, me(), wire, icon, inRaid, where }, "\t"), "GUILD")
+    sentFill = { id = e.id, n = n, icon = icon, at = t, where = where }
   end
   drainWaiting(e)
 end
@@ -1139,7 +1196,7 @@ function ns.onEventMessage(p, channel, sender)
     end
   elseif kind == "F" then
     if events()[p[2] or ""] and (p[3] or "") ~= "" then
-      setFiller(p[2], clean(p[3], 40), tonumber(p[4]) or -1, p[5], p[6])
+      setFiller(p[2], clean(p[3], 40), tonumber(p[4]) or -1, p[5], p[6], p[7])
       changed = true
       local mine = amFilling()
       if mine and mine.id == p[2] then drainWaiting(mine) end        -- their raid filled up: our turn, maybe
@@ -1649,6 +1706,13 @@ local function drawFill()
   end
   if e then
     local duty = onDuty(e)
+    local others = false
+    for _, f in ipairs(fillersOf(e)) do if not isMe(f.name) then others = true end end
+    if others and not myLayer() then
+      lines[#lines + 1] = GREY .. "Layers: target or mouse over any NPC, and HAMR tells you who is on yours.|r"
+    end
+    local LAYER_TEXT = { same = GREEN .. "   same layer as you|r", other = ORANGE .. "   another layer|r",
+                         zone = GREY .. "   in another zone|r" }
     for _, f in ipairs(fillersOf(e)) do
       local turn = duty == f
       local out = (f.inRaid and f.inRaid < f.count) and (f.count - math.max(1, f.inRaid)) or 0      -- invites out
@@ -1657,7 +1721,7 @@ local function drawFill()
       lines[#lines + 1] = iconText(f.icon) .. (turn and GREEN or (f.count >= RAID_MAX and GREY or "|cffffffff")) .. f.name .. "|r" .. GREY .. "   "
                           .. (out > 0 and (math.max(1, f.inRaid) .. " in, " .. out .. " invited: " .. shown) or shown) .. " / " .. RAID_MAX
                           .. (f.count >= RAID_MAX and "   full" or "") .. "|r" .. (turn and (GREEN .. "   filling now: guild chat asks go here|r") or "")
-                          .. (isMe(f.name) and (GREY .. "   (you)|r") or "")
+                          .. (isMe(f.name) and (GREY .. "   (you)|r") or (LAYER_TEXT[layerVs(f) or ""] or ""))
                           .. ((ns.isOld and ns.isOld(f.name)) and (ORANGE .. "   older HAMR: needs the update|r") or "")
     end
     if #lines == 0 then lines[1] = GREY .. "Nobody is filling for it. Tick \"Fill raids for it\" to start: your raid takes the asks.|r" end
