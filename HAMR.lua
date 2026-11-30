@@ -513,7 +513,11 @@ local function newer(a, b)              -- is version a newer than b?
   end
   return false
 end
-local peers = {}                 -- short name -> { name, version (nil: before 0.8.0), at }
+local peers = {}                 -- first name, lowercased -> { name, version (nil: before 0.8.0), at }
+-- Forever gives an addon message's sender as "First Surname" and retail as "Name-Realm", while UnitName gives just the
+-- first name: compare first names, or our own messages look like someone else's.
+local function senderKey(sender) return lower(firstWord(shortName(sender or ""))) end
+local function isMyName(sender) return senderKey(sender) == lower(UnitName("player") or "") end
 local toldNewer, lastV = nil, -100
 local drawWho
 local function answerVersion()           -- one answer covers several asks close together
@@ -522,12 +526,13 @@ local function answerVersion()           -- one answer covers several asks close
   C_Timer.After(math.random() * 4, function() sendAddon("V\t" .. VERSION, "GUILD") end)
 end
 local function seePeer(sender, version)
-  local name = shortName(sender or "")
-  if name == "" or name == UnitName("player") then return end
-  local p = peers[name] or { name = name }
+  local name, key = shortName(sender or ""), senderKey(sender)
+  if key == "" or isMyName(sender) then return end
+  local p = peers[key] or {}
+  p.name = name
   if version and version ~= "" then p.version = version:sub(1, 12) end
   p.at = GetTime()
-  peers[name] = p
+  peers[key] = p
   if p.version and newer(p.version, VERSION) and not (toldNewer and not newer(p.version, toldNewer)) then
     toldNewer = p.version
     say(ORANGE .. "A newer HAMR is out: " .. p.version .. " (" .. name .. " has it). Yours is " .. VERSION
@@ -537,14 +542,12 @@ local function seePeer(sender, version)
   if drawWho then drawWho() end
 end
 function ns.peerVersion(name)          -- our version for ourselves; nil when they have one from before 0.8.0
-  name = shortName(firstWord(name or ""))
-  if name == UnitName("player") then return VERSION end
-  return peers[name] and peers[name].version
+  if isMyName(name) then return VERSION end
+  return peers[senderKey(name)] and peers[senderKey(name)].version
 end
 function ns.isOld(name)                 -- heard from, and older than ours
-  name = shortName(firstWord(name or ""))
-  if name == UnitName("player") then return false end
-  local p = peers[name]
+  if isMyName(name) then return false end
+  local p = peers[senderKey(name)]
   return p ~= nil and (not p.version or newer(VERSION, p.version))
 end
 
@@ -607,7 +610,7 @@ comms:RegisterEvent("CHAT_MSG_ADDON")
 comms:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
   if event ~= "CHAT_MSG_ADDON" or prefix ~= PREFIX or type(message) ~= "string" then return end
   local p = split(message)
-  local fromMe = shortName(sender or "") == UnitName("player")
+  local fromMe = isMyName(sender)
   if not fromMe then seePeer(sender, (p[1] == "Q" or p[1] == "V" or p[1] == "WHO") and p[2] or nil) end
   if p[1] == "V" then return
   elseif p[1] == "WHO" then
