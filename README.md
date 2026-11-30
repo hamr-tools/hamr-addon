@@ -78,13 +78,17 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
     Leave a group and the next one you lead or join is the event's next raid, so one officer can build Raid 1, pass
     the lead, leave, and build Raid 2 on the same layer. A group that's mostly a raid the event already has counts as
     that raid. The event shows one live total ("152 in 4 raids now") and each raid how many are in it now.
-  - **RFD**, the tick beside each event, turns on raid building for that event, for you only: each officer ticks it
-    for themselves, so one can rebuild raids while another just tracks. An event with RFD in its name starts ticked.
+  - **RFD**, the tick beside each event, means you take asks for that event, for you only: each officer ticks it
+    for themselves. An event with RFD in its name starts ticked. When your raid is full it unticks itself, so the asks
+    go to the next raid even if a place opens in yours later (like officers switching their RFD addon off in turn);
+    tick it again to take more, or turn this off in the options. Rebuild, Invite missing and Invite all don't need it.
     While you track an event with it ticked, a guildie who whispers you just **RFD**, or says it in guild chat, is
     invited (case and punctuation don't matter: "rfd!" works). Nothing is sent back. When the word is heard but
     nobody is invited, your chat says why (not tracking, not ticked, not in the guild). The word can be changed in
     the options (it changes the tick's name too), and whispers from outside the guild can be allowed there, for testing.
-  - **Rebuild** (you're not in a group) invites everyone who was in that raid; **Invite N missing** (you're in it)
+  - **Rebuild** (you're not in a group) invites everyone who was in that raid. That's how a raid moves layer: its
+    leader disbands it, joins a raid on the right layer (a raid full at 39 keeps a place for this), leaves once moved,
+    and presses Rebuild; whoever accepts comes to the leader's layer, without asking again. **Invite N missing** (you're in it)
     invites whoever left. Offline guildies are skipped. You need to lead the group, or have assist in a raid. Invites
     go out one at a time, a little apart, slowing down if the game complains, and wait while a party becomes a raid.
     The status line then sums it up: who joined, who's already in a group (likely in another raid), who wasn't
@@ -170,7 +174,9 @@ While the window is open, "Show offline members" is on so everyone is listed; cl
 In the game's **Options › AddOns › HAMR** (or right-click the minimap button, or `/hamr options`): the window's
 background opacity and size, the minimap button on or off, locking the window in place, opening on the last tab
 used even after logging out (otherwise it opens on Events), the Raid list tab, raid invites on the Events tab, invites for the keyword (whispers, guild chat, whispers from outside the guild), raid assist by guild rank (on,
-Herald and above, unless changed), the keyword itself (RFD unless changed), and putting the window back in the middle.
+Herald and above, unless changed), the keyword itself (RFD unless changed), when your raid counts as full (40 unless
+changed: 39 keeps a place for an officer moving layers), unticking the keyword when it's full (on), and putting the
+window back in the middle.
 
 ## Commands
 
@@ -181,5 +187,7 @@ Herald and above, unless changed), the keyword itself (RFD unless changed), and 
 - `/hamr minimap`: hide or show the minimap button
 - `/hamr options`: open the options
 - `/hamr who`: everyone online with HAMR, and their version
+- `/hamr errors`: the game's last red error messages ("You're doing that too fast"...), each saying whether HAMR
+  had just invited, given assist or made a raid; if not, it came from another addon (or you)
 - `/hamr testcap 4`: practice run, raids full at 4 until /reload (`/hamr testcap off`)
 - `/hamr help`: list these

@@ -37,7 +37,9 @@ local KEEP_DAYS = 120         -- ended events forgotten after this
 local MAX_TITLE = 48
 local MAX_MESSAGE = 250       -- the game's limit is 255
 local INVITE_GAP = 0.4        -- seconds between invites, doubled (up to 3) whenever the game complains
-local RAID_MAX = 40
+local RAID_MAX = 40           -- when a raid counts as full: the options' raid size (40 unless changed), or /hamr testcap
+local testCap = nil
+local function setCap() RAID_MAX = testCap or ns.raidCap or 40 end
 
 local function store()
   local d = ns.db()
@@ -49,9 +51,10 @@ local function store()
 end
 local function events() return store().events end
 local function me() return UnitName("player") or "?" end
--- The keyword tick (RFD unless the options change it): this officer builds raids for this event (Rebuild, Invite
--- missing, invites for whispers of the keyword). Each officer ticks it for themselves; an event with the keyword in
--- its name starts ticked. The options' Raid invites switch turns it off everywhere.
+-- The keyword tick (RFD unless the options change it): this officer takes asks for this event (whoever whispers or
+-- says the keyword is invited). Each officer ticks it for themselves; an event with the keyword in its name starts
+-- ticked, and it unticks itself when your raid is full (unless the options say not to). Rebuild, Invite missing and
+-- Invite all don't need it. The options' Raid invites switch turns all of it off.
 local function keyword() return ns.keyword or "RFD" end
 local function rfdOn(e)
   if ns.raidInvites == false then return false end
@@ -490,11 +493,17 @@ local function scan(force)
   if (#fresh > 0 or #freshRaid > 0) and draw then draw() end
 end
 
+-- What HAMR last asked the game to do (invite, raid assist, convert), so a red error message right after it can be
+-- told apart from another addon's: /hamr errors lists the last ones.
+local lastAct = { what = nil, at = -100 }
+local function acted(what) lastAct.what, lastAct.at = what, GetTime() end
+ns.uiErrors = {}                  -- newest first: { text, at, after }
+
 local function convertToRaid()
   if ns.raidInvites == false then return end          -- another addon does the raid building
   if IsInGroup() and not IsInRaid() and UnitIsGroupLeader("player") then
     local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid
-    if convert then pcall(convert) end
+    if convert then acted("turning the party into a raid"); pcall(convert) end
   end
 end
 
@@ -524,6 +533,7 @@ local function promoteAssists()
       local idx = rankIndexOf(name)
       if idx and idx <= top then
         promoted[k] = GetTime()
+        acted("raid assist for " .. name)
         pcall(promote, "raid" .. i)
         promoteSoon = true          -- the rest in a moment: one at a time
         C_Timer.After(0.5, function() promoteSoon = false; promoteAssists() end)
@@ -637,6 +647,7 @@ end
 local function inviteCall(name)
   local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
   if not invite then return false end
+  acted("invite to " .. name)
   return pcall(invite, name)
 end
 
@@ -763,7 +774,6 @@ end
 local function startInvites(e, r, names, offline)
   if invites.run then stopInvites() end
   if ns.raidInvites == false then ns.status:SetText("Raid invites are off in HAMR's options.") return end
-  if not rfdOn(e) then ns.status:SetText("Tick " .. keyword() .. " on the event to invite for it.") return end
   if not canInvite() then ns.status:SetText(ORANGE .. "Only the leader or an assistant can invite.|r") return end
   store().tied[me()], store().raid[me()] = e.id, r.key       -- whoever joins counts in this raid
   invites.run = { e = e, raid = r, names = names, offline = offline, counts = {}, busy = {},
@@ -821,6 +831,19 @@ listen:SetScript("OnEvent", function(_, event, a, b)
       if draw then draw() end
     end
     return
+  end
+  if event == "UI_ERROR_MESSAGE" then
+    local text = type(b) == "string" and b or (type(a) == "string" and a) or nil       -- (type, text); older clients (text)
+    if text then
+      local after = (GetTime() - lastAct.at <= 1.5) and lastAct.what or nil
+      table.insert(ns.uiErrors, 1, { text = text, at = GetTime(), after = after })
+      while #ns.uiErrors > 15 do table.remove(ns.uiErrors) end
+      ns.saidError = ns.saidError or {}
+      if after and not ns.saidError[text] then          -- once per message a session
+        ns.saidError[text] = true
+        ns.say(ORANGE .. "The game said \"" .. text .. "\" right after HAMR's " .. after .. "." .. (run and " HAMR slows its invites down." or "") .. "|r")
+      end
+    end
   end
   if not run then return end
   if event == "UI_ERROR_MESSAGE" then
@@ -1020,8 +1043,28 @@ end
 
 local sentFill = { id = nil, n = -2, icon = 0, at = -100 }
 local filledAt = -100          -- when our raid's 40 places were last all spoken for
+-- Your raid is full: stop taking asks (the options can turn this off), like officers switching their RFD addon off
+-- in turn, so the asks go to the next raid even if a place opens in yours later. Whispers waiting for you go to
+-- everyone's waiting list; a whisper after this does too.
+local fullUnticked = {}           -- event id -> true: unticked because the raid filled up (this session)
+local function untickWhenFull(e)
+  if not (e and ns.untickFull ~= false and IsInRaid() and GetNumGroupMembers() >= RAID_MAX) then return false end
+  store().rfd[e.id] = false
+  fullUnticked[e.id] = true
+  local mine = {}
+  for _, w in ipairs(waiting) do if w.id == e.id and w.mine then w.mine = false; mine[#mine + 1] = w.name end end
+  for _, m in ipairs(chunked("H\t" .. e.id .. "\t", mine)) do send(m, "GUILD") end
+  ns.say(GREEN .. "Your raid is full (" .. RAID_MAX .. "): " .. keyword() .. " is unticked for " .. e.title
+         .. ", so asks go to the next raid. Tick it again to take more.|r")
+  return true
+end
+
 local function announceFill(force)
   local e = amFilling()
+  if untickWhenFull(e) then
+    e = nil
+    if draw then C_Timer.After(0, function() draw() end) end
+  end
   if sentFill.id and (not e or e.id ~= sentFill.id) then          -- stopped, or now filling another event
     send(table.concat({ "F", sentFill.id, me(), -1 }, "\t"), "GUILD")
     setFiller(sentFill.id, me(), -1)
@@ -1092,7 +1135,16 @@ local function heard(text, sender, where)
     return
   end
   if not (e and e.status == "open" and belongs(e)) then why("you aren't tracking an event: Track my raid on one first") return end
-  if not rfdOn(e) then why(keyword() .. " isn't ticked on " .. e.title) return end
+  if not rfdOn(e) then
+    if where == "whisper" and fullUnticked[e.id] and onDuty(e) then          -- full: the officer on duty takes them
+      addWaiting(e, name, "whisper")
+      send("H\t" .. e.id .. "\t" .. name, "GUILD")
+      skip("your raid is full: passed to " .. onDuty(e).name .. " (on everyone's waiting list)", "passed on: your raid is full")
+      return
+    end
+    why(keyword() .. " isn't ticked on " .. e.title)
+    return
+  end
   if not inGuild and not (where == "whisper" and ns.outsiders) then
     skip("they aren't in the guild" .. (where == "whisper" and " (the options can allow whispers from outside, for testing)" or ""), "not in the guild")
     return
@@ -1341,9 +1393,10 @@ for i = 1, SHOWN do
   b.rfdLabel:SetPoint("LEFT", b.rfd, "RIGHT", 1, 0)
   b.rfd:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine(keyword() .. ": build raids for this event")
-    GameTooltip:AddLine("Rebuild and Invite missing under it" .. (ns.whisperInvites ~= false and (", and guildies who whisper you \"" .. keyword() .. "\" are invited while you track it") or "")
-                        .. ". Just for you: each officer ticks it for themselves.", 1, 1, 1, true)
+    GameTooltip:AddLine(keyword() .. ": take asks for this event")
+    GameTooltip:AddLine("While you track it, guildies who " .. (ns.whisperInvites ~= false and "whisper you or " or "") .. "say \"" .. keyword() .. "\" in guild chat are invited."
+                        .. (ns.untickFull ~= false and " It unticks itself when your raid is full." or "")
+                        .. " Just for you: each officer ticks it for themselves. Rebuild and Invite missing work without it.", 1, 1, 1, true)
     GameTooltip:Show()
   end)
   b.rfd:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1468,7 +1521,7 @@ local function drawRaids(e)
   -- Invite all: into your raid (or a new one when you're not in a group), for reforming on another layer.
   local run = invites.run
   allButton:Enable()
-  if e.status ~= "open" or not rfdOn(e) or #everyone(e) == 0 then
+  if e.status ~= "open" or ns.raidInvites == false or #everyone(e) == 0 then
     allButton:Hide()
   elseif run and run.all and run.e == e then
     allButton:SetText((invites.byClick and run.names[1]) and "Invite next" or "Stop")
@@ -1501,8 +1554,7 @@ local function drawRaids(e)
   local mine = tiedId() == e.id and store().raid[me()] or nil
   local inGroup = IsInGroup()
   local first = math.max(1, #list - RAIDS_SHOWN + 1)          -- the latest raids, if there are more than fit
-  raidHead:SetText("Raids" .. GREY .. (first > 1 and ("  (last " .. RAIDS_SHOWN .. " of " .. #list .. ")") or "")
-                   .. ((e.status == "open" and ns.raidInvites ~= false and not rfdOn(e)) and ("  Tick " .. keyword() .. " to invite") or "") .. "|r")
+  raidHead:SetText("Raids" .. GREY .. (first > 1 and ("  (last " .. RAIDS_SHOWN .. " of " .. #list .. ")") or "") .. "|r")
   for i = first, #list do
     local r, b = list[i], raidRows[i - first + 1]
     local here = mine == r.key
@@ -1510,7 +1562,7 @@ local function drawRaids(e)
                    .. (nowIn[r.key] and (" · " .. nowIn[r.key] .. " now") or "") .. (here and " · you're in it" or "") .. "|r")
     b.back:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
     b.go:Enable()
-    if e.status ~= "open" or not rfdOn(e) then
+    if e.status ~= "open" or ns.raidInvites == false then
       b.go:Hide()
     elseif run and run.raid == r then
       if invites.byClick and run.names[1] then
@@ -1553,6 +1605,7 @@ draw = function()
       b.rfdLabel:SetText(keyword())
       b.rfd:SetScript("OnClick", function(self)
         store().rfd[e.id] = self:GetChecked() and true or false
+        fullUnticked[e.id] = nil
         announceFill(true)
         if not store().rfd[e.id] and invites.run and invites.run.e == e then stopInvites("RFD is off for " .. e.title .. ".") end
         selected = e.id
@@ -1683,6 +1736,7 @@ local function drawFill()
     fillTick:SetChecked(rfdOn(e))
     fillTick:SetScript("OnClick", function(self)
       store().rfd[e.id] = self:GetChecked() and true or false
+      fullUnticked[e.id] = nil
       announceFill(true)
       drawFill()
       if draw then draw() end
@@ -1690,8 +1744,13 @@ local function drawFill()
     fillTick:Show(); fillTickLabel:Show()
   end
   local lines = {}
-  if RAID_MAX < 40 then
+  if testCap then
     lines[#lines + 1] = ORANGE .. "PRACTICE: raids count as full at " .. RAID_MAX .. ". /hamr testcap off (or /reload) for the real thing.|r"
+  elseif RAID_MAX < 40 then
+    lines[#lines + 1] = GREY .. "Your raid counts as full at " .. RAID_MAX .. " (HAMR's options), leaving room to move people between layers.|r"
+  end
+  if e and not rfdOn(e) and fullUnticked[e.id] then
+    lines[#lines + 1] = GREY .. "Your raid filled up, so " .. keyword() .. " unticked itself: asks go to the next raid. Tick it to take more.|r"
   end
   if e and rfdOn(e) then           -- is this officer set to take asks?
     if ns.raidInvites == false then
@@ -1753,7 +1812,8 @@ end
 local fillTab = ns.addTab("rfd", "RFD", function() showFill() end)
 -- /hamr testcap: for a practice run with a handful of people, raids count as full at n (nil: 40). Not saved.
 function ns.setTestCap(n)
-  RAID_MAX = n or 40
+  testCap = n
+  setCap()
   announceFill(true)
   drawFill()
 end
@@ -1761,6 +1821,7 @@ local redrawFill = draw
 draw = function() redrawFill(); drawFill() end
 
 function ns.onOptions()
+  setCap()
   fillTab.label:SetText(keyword())
   ns.hiddenTabs.rfd = ns.raidInvites == false
   if ns.layoutTabs then ns.layoutTabs() end

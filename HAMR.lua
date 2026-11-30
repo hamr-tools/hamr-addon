@@ -1141,6 +1141,9 @@ local function applyOptions()
   ns.guildChatInvites = o.guildChat ~= false
   ns.outsiders = o.outsiders == true
   ns.autoAssist = o.autoAssist ~= false
+  ns.untickFull = o.untickFull ~= false
+  local cap = math.floor(tonumber(o.raidCap) or 40)
+  ns.raidCap = (cap >= 2 and cap <= 40) and cap or 40
   ns.assistRank = (type(o.assistRank) == "string" and trim(o.assistRank) ~= "") and trim(o.assistRank):sub(1, 30) or "Herald"
   local word = trim(tostring(o.keyword or "")):gsub("[^%w]", "")
   ns.keyword = word ~= "" and word:sub(1, 12) or "RFD"
@@ -1269,7 +1272,7 @@ local keyNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSm
 keyNote:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -10)
 keyNote:SetWidth(560)
 keyNote:SetJustifyH("LEFT")
-keyNote:SetText("The tick's name beside each event, and the word people ask with. Letters and numbers; Enter keeps it; blank is RFD.")
+keyNote:SetText("Keyword: the tick's name beside each event, and the word people ask with (blank is RFD). Raid full at: 2 to 40, e.g. 39 to keep a place for moving people between layers. Enter keeps either.")
 local function saveKeyword(self)
   options().keyword = self:GetText()
   applyOptions()
@@ -1281,9 +1284,37 @@ keyBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= ns.keywo
 keyBox:SetScript("OnEscapePressed", function(self) self:SetText(ns.keyword or "RFD"); self:ClearFocus() end)
 refreshers[#refreshers + 1] = function() keyBox:SetText(ns.keyword or "RFD") end
 
+-- Raid size: when your raid counts as full (39 leaves a place for an officer hopping in to change layers).
+local capLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+capLabel:SetPoint("TOPLEFT", 300, -462)
+capLabel:SetText("My raid is full at")
+local capBox = CreateFrame("EditBox", nil, optionsPanel)
+capBox:SetSize(44, 22)
+capBox:SetPoint("LEFT", capLabel, "RIGHT", 10, 0)
+capBox:SetAutoFocus(false)
+capBox:SetMaxLetters(2)
+capBox:SetNumeric(true)
+capBox:SetFontObject(ChatFontNormal)
+if capBox.SetTextInsets then capBox:SetTextInsets(6, 6, 0, 0) end
+local capBack = capBox:CreateTexture(nil, "BACKGROUND")
+capBack:SetAllPoints()
+capBack:SetColorTexture(0, 0, 0, 0.5)
+local function saveCap(self)
+  options().raidCap = tonumber(self:GetText())
+  applyOptions()
+  self:SetText(tostring(ns.raidCap))
+  self:ClearFocus()
+end
+capBox:SetScript("OnEnterPressed", saveCap)
+capBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= tostring(ns.raidCap) then saveCap(self) end end)
+capBox:SetScript("OnEscapePressed", function(self) self:SetText(tostring(ns.raidCap or 40)); self:ClearFocus() end)
+refreshers[#refreshers + 1] = function() capBox:SetText(tostring(ns.raidCap or 40)) end
+optCheck(-520, "Untick the keyword when my raid is full, so asks go to the next raid",
+         function() return options().untickFull ~= false end, function(on) options().untickFull = on end)
+
 local resetPos = CreateFrame("Button", nil, optionsPanel, "UIPanelButtonTemplate")
 resetPos:SetSize(280, 24)
-resetPos:SetPoint("TOPLEFT", 20, -518)
+resetPos:SetPoint("TOPLEFT", 20, -560)
 resetPos:SetText("Put the window back in the middle")
 resetPos:SetScript("OnClick", function()
   if frame.SetUserPlaced then frame:SetUserPlaced(false) end
@@ -1352,6 +1383,16 @@ SlashCmdList.HAMR = function(msg)
   elseif command == "events" then showTab("events")
   elseif command == "options" then ns.openOptions()
   elseif command == "who" then showWho()
+  elseif command == "errors" then
+    local list = ns.uiErrors or {}
+    if #list == 0 then say("No game error messages since you logged in (or /reload).") return end
+    say("The game's last error messages, newest first:")
+    for i, x in ipairs(list) do
+      if i > 10 then break end
+      local ago = math.floor(GetTime() - x.at)
+      say("  " .. x.text .. GREY .. "  (" .. (ago < 60 and (ago .. " s") or (math.floor(ago / 60) .. " min")) .. " ago) |r"
+          .. (x.after and (ORANGE .. "right after HAMR's " .. x.after .. "|r") or (GREY .. "HAMR did nothing just before: not HAMR|r")))
+    end
   elseif command:match("^testcap") then
     local n = tonumber(command:match("(%d+)"))
     if n and n >= 2 and n < 40 then
@@ -1377,6 +1418,7 @@ SlashCmdList.HAMR = function(msg)
     say("/hamr minimap - hide or show the minimap button")
     say("/hamr options - window opacity, size and more (also under Options > AddOns > HAMR)")
     say("/hamr who - everyone online with HAMR, and their version")
+    say("/hamr errors - the game's last red error messages, and whether HAMR did something just before")
     say("/hamr testcap 4 - for a practice run: raids count as full at 4 until you /reload (/hamr testcap off)")
   end
 end
