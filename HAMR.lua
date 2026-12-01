@@ -409,7 +409,7 @@ local function judge(item)
 end
 
 local function drawItem(r, item, current)
-  local note = item.entry.note ~= "" and item.entry.note or (item.info and "" or (GREY .. "(empty)|r"))
+  local note = item.entry.note ~= "" and item.entry.note or ((item.info or item.promo) and "" or (GREY .. "(empty)|r"))
   local line = GOLD .. item.entry.name .. "|r   " .. note .. (item.state == "info" and "" or ("   ->   " .. item.after))
   local extra = ""
   if item.saved then
@@ -422,6 +422,7 @@ local function drawItem(r, item, current)
     end
     if item.problem then extra = extra .. "\n" .. ORANGE .. item.problem .. "|r" end
     if item.info then extra = extra .. "\n" .. ORANGE .. item.info .. "|r" end
+    if item.promo then extra = extra .. "\n" .. GREEN .. item.promo .. "|r" end
     if item.rankNote then extra = extra .. "\n" .. GREY .. item.rankNote .. "|r" end
   end
   r.text:SetText(line .. extra)
@@ -839,6 +840,71 @@ local function showNotes(items, summary)
   if not canEditNotes() then status:SetText(ORANGE .. "Your guild rank can't edit public notes: ask someone whose rank can.|r") end
 end
 
+---------------------------------------------------------------------------------------------------------------------
+-- Up for promotion: members at a rank whose CTA count reaches the next rank's, by the clan's rules (in the options,
+-- "Beardling>Hammer:5, Hammer>Veteran:15" unless changed). Counts come from the tick notes, or from the site's totals
+-- just checked, which are newer. Like the site's list: eligible, not promoted. Officers decide, and promote by hand.
+
+local DEFAULT_PROMOS = "Beardling>Hammer:5, Hammer>Veteran:15"
+local function promoRules()
+  local o = db().options
+  local text = (type(o) == "table" and type(o.promos) == "string") and o.promos or DEFAULT_PROMOS
+  local rules = {}
+  for from, to, need in text:gmatch("([^>,;]+)>([^:,;]+):%s*(%d+)") do
+    from, to = trim(from), trim(to)
+    if from ~= "" and to ~= "" then rules[#rules + 1] = { from = from, to = to, need = tonumber(need) } end
+  end
+  return rules
+end
+ns.promoRules, ns.DEFAULT_PROMOS = promoRules, DEFAULT_PROMOS
+
+local lastWant          -- roster name -> CTA from the site's totals, as of the last Check
+
+local function promotions(entries, want)
+  local rules, out = promoRules(), {}
+  for _, e in ipairs(entries) do
+    local counts = noteCounts(e.note)          -- tick notes only: alts' notes don't count
+    if counts then
+      local cta = (want and want[e.name]) or counts.cta
+      for _, r in ipairs(rules) do
+        if lower(trim(e.rank)) == lower(r.from) and cta >= r.need then
+          out[#out + 1] = { name = e.name, from = e.rank, to = r.to, cta = cta, need = r.need }
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) if a.cta ~= b.cta then return a.cta > b.cta end return lower(a.name) < lower(b.name) end)
+  return out
+end
+
+local function promoLines(list)
+  local lines = {}
+  for _, p in ipairs(list) do
+    lines[#lines + 1] = p.name .. ": " .. p.from .. " to " .. p.to .. ", " .. p.cta .. " CTA (" .. p.need .. " needed)"
+  end
+  return lines
+end
+
+local function rulesText()
+  local parts = {}
+  for _, r in ipairs(promoRules()) do parts[#parts + 1] = r.to .. " at " .. r.need .. " CTA" end
+  return #parts > 0 and table.concat(parts, ", ") or "none set"
+end
+
+local function showPromos(back)
+  local asked = open("notes", "Reading the guild roster.")
+  setBusy("Reading the guild roster")
+  withRoster(function()
+    if asked ~= view then return end
+    setBusy(nil)
+    local list = promotions(rosterEntries(), lastNotes and lastWant or nil)
+    local lines = promoLines(list)
+    showText("notes", GOLD .. #list .. " up for promotion|r" .. GREY .. " (" .. rulesText() .. "; change the rules in HAMR's options). "
+             .. "From the notes" .. (lastNotes and lastWant and " and the site's totals you just checked" or "") .. ". Nobody is promoted for you.|r",
+             #lines > 0 and table.concat(lines, "\n") or "Nobody yet.", "Back", back)
+  end)
+end
+
 local function readTotals(text)
   local lines = {}
   for line in text:gmatch("[^\r\n]+") do lines[#lines + 1] = trim(line) end
@@ -861,8 +927,10 @@ local function readTotals(text)
   withRoster(function()
     if asked ~= view then return end        -- they went to another tab meanwhile
     setBusy(nil)
-    local find = rosterIndex(rosterEntries())
+    local entries = rosterEntries()
+    local find = rosterIndex(entries)
     local items, same, missing = {}, 0, {}
+    lastWant = {}
     for i = 2, #lines do
       local alt, main = lines[i]:match("^(.-)=alt,(.+)$")
       local name, cta, hw, rank = lines[i]:match("^(.-)=(%d+),(%d+),?(.*)$")
@@ -877,6 +945,7 @@ local function readTotals(text)
         local entry = find(name)
         if entry then
           local item = { entry = entry, want = { cta = tonumber(cta), hw = tonumber(hw) }, event = ev }
+          lastWant[entry.name] = tonumber(cta)
           rank = trim(rank or "")
           if rank ~= "" and lower(rank) ~= lower(entry.rank) then
             item.rankNote = "Rank: " .. (entry.rank ~= "" and entry.rank or "none") .. " here, " .. rank .. " in the other game. Change it by hand if it should match."
@@ -897,8 +966,15 @@ local function readTotals(text)
       local shown = table.concat(missing, ", ", 1, math.min(#missing, 4)) .. (#missing > 4 and (" and " .. (#missing - 4) .. " more") or "")
       items[#items + 1] = { entry = { name = #missing .. " not in the guild", note = "" }, state = "info", info = shown, all = missing }
     end
+    local promos = promotions(entries, lastWant)
+    if #promos > 0 then
+      items[#items + 1] = { entry = { name = #promos .. " up for promotion", note = "" }, state = "info", all = promoLines(promos),
+                            promo = "With these totals, by the rules in HAMR's options. Promote by hand if you agree." }
+    end
     local changes, flags = 0, 0
-    for _, item in ipairs(items) do if item.state == "info" then flags = flags + 1 else changes = changes + 1 end end
+    for _, item in ipairs(items) do
+      if item.promo then elseif item.state == "info" then flags = flags + 1 else changes = changes + 1 end
+    end
     local summary = changes .. " to change, " .. same .. " already right" .. (flags > 0 and (", " .. flags .. " to look at at the end.") or ".")
       .. " In name order: sort the guild window by Name."
     if #missing > 0 then summary = summary .. " " .. #missing .. " not in the guild." end
@@ -982,6 +1058,9 @@ importNotes = function()
   local last = recentApplied(1)[1]
   showPaste("notes", steps(1) .. "\nOn the site, press \"Copy for the addon\" (a published event, or \"Copy all\" on Tallies), paste it here (Ctrl+V), then Check.",
             "Check", readTotals)
+  second:SetText("Promotions")
+  second:SetScript("OnClick", function() showPromos(function() importNotes() end) end)
+  second:Show()
   local kept = db().lastPaste
   if type(kept) == "table" and type(kept.text) == "string" and now() - (kept.at or 0) < 86400 then
     edit:SetText(kept.text)
@@ -1312,9 +1391,40 @@ refreshers[#refreshers + 1] = function() capBox:SetText(tostring(ns.raidCap or 4
 optCheck(-520, "Untick the keyword when my raid is full, so asks go to the next raid",
          function() return options().untickFull ~= false end, function(on) options().untickFull = on end)
 
+-- Promotion rules for "Up for promotion" on Update notes: "Rank>Next rank:CTA", comma between rules.
+local promoLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+promoLabel:SetPoint("TOPLEFT", 20, -562)
+promoLabel:SetText("Promotions")
+local promoBox = CreateFrame("EditBox", nil, optionsPanel)
+promoBox:SetSize(330, 22)
+promoBox:SetPoint("LEFT", promoLabel, "RIGHT", 10, 0)
+promoBox:SetAutoFocus(false)
+promoBox:SetMaxLetters(120)
+promoBox:SetFontObject(ChatFontNormal)
+if promoBox.SetTextInsets then promoBox:SetTextInsets(6, 6, 0, 0) end
+local promoBack = promoBox:CreateTexture(nil, "BACKGROUND")
+promoBack:SetAllPoints()
+promoBack:SetColorTexture(0, 0, 0, 0.5)
+local promoNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+promoNote:SetPoint("TOPLEFT", promoLabel, "BOTTOMLEFT", 0, -10)
+promoNote:SetWidth(560)
+promoNote:SetJustifyH("LEFT")
+promoNote:SetText("Who Update notes lists as up for promotion: rank>next rank:CTA needed, a comma between. Blank puts back " .. ns.DEFAULT_PROMOS .. ".")
+local function promoShown() local o = options() return type(o.promos) == "string" and o.promos or ns.DEFAULT_PROMOS end
+local function savePromos(self)
+  local text = trim(self:GetText())
+  options().promos = text ~= "" and text or nil
+  self:SetText(promoShown())
+  self:ClearFocus()
+end
+promoBox:SetScript("OnEnterPressed", savePromos)
+promoBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= promoShown() then savePromos(self) end end)
+promoBox:SetScript("OnEscapePressed", function(self) self:SetText(promoShown()); self:ClearFocus() end)
+refreshers[#refreshers + 1] = function() promoBox:SetText(promoShown()) end
+
 local resetPos = CreateFrame("Button", nil, optionsPanel, "UIPanelButtonTemplate")
-resetPos:SetSize(280, 24)
-resetPos:SetPoint("TOPLEFT", 20, -560)
+resetPos:SetSize(220, 24)
+resetPos:SetPoint("TOPLEFT", 360, -146)
 resetPos:SetText("Put the window back in the middle")
 resetPos:SetScript("OnClick", function()
   if frame.SetUserPlaced then frame:SetUserPlaced(false) end

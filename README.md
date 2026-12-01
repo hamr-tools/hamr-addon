@@ -68,6 +68,12 @@ it's also in the minimap's addon menu. It opens on Events (or on the tab you use
   Two officers can split the list: each sees the other's rows go green. Your last paste survives a `/reload`, so
   Check carries on where you left off.
 
+  **Up for promotion**: the **Promotions** button (on the paste screen) lists members whose CTA count reaches the
+  next rank, from their tick notes: by default Beardling to Hammer at 5 CTA and Hammer to Veteran at 15, the clan's
+  rules (change them in the options as `Rank>Next rank:CTA`, a comma between, e.g. for another guild's ranks). After
+  a Check, the list's last row says how many are up for promotion with the site's new totals; Show all lists them.
+  It's the same list as the site's, as fresh as the notes. Nobody is promoted for you: officers decide.
+
 - **Events**: named events shared with everyone in the guild who has the addon. Each event belongs to the guild it
   was made in: a character only sees and shares its own guild's events, even when another character on the same
   account is in another guild.
@@ -175,8 +181,8 @@ In the game's **Options › AddOns › HAMR** (or right-click the minimap button
 background opacity and size, the minimap button on or off, locking the window in place, opening on the last tab
 used even after logging out (otherwise it opens on Events), the Raid list tab, raid invites on the Events tab, invites for the keyword (whispers, guild chat, whispers from outside the guild), raid assist by guild rank (on,
 Herald and above, unless changed), the keyword itself (RFD unless changed), when your raid counts as full (40 unless
-changed: 39 keeps a place for an officer moving layers), unticking the keyword when it's full (on), and putting the
-window back in the middle.
+changed: 39 keeps a place for an officer moving layers), unticking the keyword when it's full (on), the promotion rules (Beardling>Hammer:5, Hammer>Veteran:15 unless
+changed), and putting the window back in the middle.
 
 ## Commands
 
