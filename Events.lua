@@ -10,7 +10,10 @@
 -- there" box takes as it is; the Raid list tab stays for doing it by hand. Ended events stay here to look back on.
 --
 -- Shared over the guild's addon channel (prefix HAMR, see HAMR.lua), one message per line of tab-separated fields:
---   E  id  title  by  rank  created  status  changed  changedBy    an event, or its new status: the latest change wins
+--   E  id  title  by  rank  created  status  changed  changedBy  kind  ticked
+--                                                                    an event, or its new status: the latest change wins;
+--                                                                    kind cta/hw (blank: older copies), ticked "who:when"
+--                                                                    once someone added its ticks to the notes
 --   P  id  name,name*,...                                            people seen (* had raid assist): lists only grow
 --   R  id  raid  name,name,...                                       who was in one of its raids ("Name:time"): grows
 --   L  id  leader  count  raid                                       a tracked raid's size now (0: closed), every minute
@@ -19,6 +22,8 @@
 --                                                                      layer "zone:uid" from a creature's id (blank: unknown)
 --   W  id  name,name,...                                             taken off the waiting list (invited)
 --   H  id  name,name,...                                             asked, didn't fit in a full raid: waiting
+--   B  id  Name:cta:hw,...                                           the notes' counts when the event was made (Add
+--                                                                      ticks counts from them); the first value kept
 -- An addon that logs in asks with Q (HAMR.lua); the others whisper it what's open or changed lately. Messages go out
 -- through a queue, a few at once and then one a second; one the game reports as throttled waits and goes again.
 -- Invites go out one at a time, a little apart, and slow down if the game complains.
@@ -46,21 +51,20 @@ local function store()
   d.events = type(d.events) == "table" and d.events or {}
   d.tied = type(d.tied) == "table" and d.tied or {}       -- character -> the event their group is tracked for
   d.raid = type(d.raid) == "table" and d.raid or {}       -- character -> which of that event's raids their group is
-  d.rfd = type(d.rfd) == "table" and d.rfd or {}          -- event -> true/false: raid building (invites) on your side
+  d.rfd = type(d.rfd) == "table" and d.rfd or {}          -- event -> true/false: taking asks on your side
+  d.saved = type(d.saved) == "table" and d.saved or {}    -- character -> saved groups, newest first (Save group, Disband)
   return d
 end
 local function events() return store().events end
 local function me() return UnitName("player") or "?" end
 -- The keyword tick (RFD unless the options change it): this officer takes asks for this event (whoever whispers or
--- says the keyword is invited). Each officer ticks it for themselves; an event with the keyword in its name starts
--- ticked, and it unticks itself when your raid is full (unless the options say not to). Rebuild, Invite missing and
+-- says the keyword is invited). Each officer ticks it for themselves, on the raid leader's word: it starts off,
+-- and it unticks itself when your raid is full (unless the options say not to). Rebuild, Invite missing and
 -- Invite all don't need it. The options' Raid invites switch turns all of it off.
 local function keyword() return ns.keyword or "RFD" end
 local function rfdOn(e)
   if ns.raidInvites == false then return false end
-  local v = store().rfd[e.id]
-  if v == nil then return (e.title or ""):upper():find(keyword():upper(), 1, true) ~= nil end
-  return v
+  return store().rfd[e.id] == true          -- off until the officer ticks it, whatever the event is called
 end
 local function tiedId() return store().tied[me()] end
 local function clean(s, n) return ns.trim((tostring(s or ""):gsub("[\t\r\n|]", " "))):sub(1, n) end      -- | starts the game's text codes
@@ -75,7 +79,7 @@ local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n 
 -- realm: retail's "Name-Realm" has no space), stored with the fullest name seen, and invited by the first word.
 local function firstWord(s) s = tostring(s or "") return s:match("^(%S+)") or s end
 local function nameKey(n) return ns.lower(firstWord(n)) end
-local function inviteName(n) return firstWord(n) end
+local inviteName          -- below, once fullName is there
 local function isMe(n) return nameKey(n) == nameKey(me()) end
 
 local ranks, online, byKey, rankIdx, ranksAt = {}, {}, {}, {}, -100
@@ -120,12 +124,17 @@ local function fullName(name)
   readRoster()
   return byKey[nameKey(name)] or name
 end
+-- The name an invite goes to: the whole name the guild roster has. On WoW Forever a character is "First Surname"
+-- and an invite to just "First" never arrives (Overlord invites with the whole name; HAMR used the first name until
+-- 0.9.0's test in game, 2026-12-01). On retail it's "Name-Realm", whole too.
+inviteName = function(n) return fullName(n) end
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Sending: a few at once, then one a second. A newer count for a raid replaces one still waiting to go. Retail tells
 -- us when a message was throttled: it goes back in front, and the queue rests a couple of seconds.
 
 local queue, tokens, lastFill = {}, 5, 0
+local slow = {}          -- B lines (a snapshot of the notes): only when nothing else waits, keeping tokens in hand
 local throttles = {}
 if Enum and Enum.SendAddonMessageResult then
   for _, k in ipairs({ "AddonMessageThrottle", "ChannelThrottle" }) do
@@ -150,14 +159,25 @@ pump:SetScript("OnUpdate", function(self)
       break
     end
   end
-  if not queue[1] then self:Hide() end
+  if not queue[1] and slow[1] and tokens >= 4 then          -- one at a time, with room left for anything urgent
+    tokens = tokens - 1
+    local m = table.remove(slow, 1)
+    local _, result = ns.sendAddon(m[1], m[2], m[3])
+    if throttles[result] then table.insert(slow, 1, m); tokens = -2 end
+  end
+  if not queue[1] and not slow[1] then self:Hide() end
 end)
 
 -- During a rush (dozens joining in a minute) every join adds a P and an R line: ones still waiting for the same list
 -- are merged, and an officer's F (which raid takes the next ask) goes ahead of everything, so the others hear at once.
 local function send(message, channel, target)
   local kind = message:sub(1, 2)
-  if kind == "L\t" then
+  if kind == "B\t" then
+    slow[#slow + 1] = { message, channel, target }
+    if not pump:IsShown() then refill() end
+    pump:Show()
+    return
+  elseif kind == "L\t" then
     local key = message:match("^(L\t[^\t]*\t[^\t]*\t)")
     for i, m in ipairs(queue) do
       if m[2] == channel and m[1]:sub(1, #key) == key then queue[i] = { message, channel, target } return end
@@ -188,7 +208,8 @@ local function send(message, channel, target)
 end
 
 local function eventLine(e)
-  return table.concat({ "E", e.id, e.title, e.by, e.rank or "", e.created, e.status, e.changed, e.changedBy or "" }, "\t")
+  return table.concat({ "E", e.id, e.title, e.by, e.rank or "", e.created, e.status, e.changed, e.changedBy or "",
+                        e.kind or "", e.ticked or "" }, "\t")
 end
 
 -- Splits a list of names over as many messages as it takes.
@@ -238,21 +259,26 @@ end
 -- The events, their lists and raids. Merging is simple on purpose: the latest status change wins, and people only
 -- get added. A deleted event stays as a short record (no names), so another officer's copy can't bring it back.
 
-local function upsert(id, title, by, rank, created, status, changed, changedBy)
+local function upsert(id, title, by, rank, created, status, changed, changedBy, kind, ticked)
   created, changed = tonumber(created), tonumber(changed)
+  kind = (kind == "cta" or kind == "hw") and kind or nil
+  ticked = (type(ticked) == "string" and ticked:match("^[^:]+:%d+$")) and clean(ticked, 60) or nil
   if not (id and id ~= "" and created and changed) or (status ~= "open" and status ~= "archived" and status ~= "deleted") then return nil end
   title = clean(title, MAX_TITLE)
   if title == "" then return nil end
   local e = events()[id]
   if not e then
     e = { id = clean(id, 60), title = title, by = clean(by, 40), rank = clean(rank, 30), created = created, people = {},
-          raids = {}, status = status, changed = changed, changedBy = clean(changedBy, 40), guild = guildName() }
+          raids = {}, status = status, changed = changed, changedBy = clean(changedBy, 40), guild = guildName(),
+          kind = kind, ticked = ticked }
     events()[e.id] = e
     return e, true
   end
   if e.status == "deleted" then return e, false end          -- deleted stays deleted
+  e.kind = e.kind or kind                                     -- set when it's made; a copy that didn't know learns it
   if changed > (e.changed or 0) then
     e.status, e.changed, e.changedBy = status, changed, clean(changedBy, 40)
+    e.ticked = ticked or e.ticked                             -- once added, never taken back by an older copy's line
     if status == "deleted" then e.people, e.raids = {}, {} end
     return e, true
   end
@@ -500,7 +526,7 @@ local function acted(what) lastAct.what, lastAct.at = what, GetTime() end
 ns.uiErrors = {}                  -- newest first: { text, at, after }
 
 local function convertToRaid()
-  if ns.raidInvites == false then return end          -- another addon does the raid building
+  if ns.raidInvites == false or ns.autoRaid == false then return end   -- another addon builds raids, or the officer does
   if IsInGroup() and not IsInRaid() and UnitIsGroupLeader("player") then
     local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid
     if convert then acted("turning the party into a raid"); pcall(convert) end
@@ -568,7 +594,9 @@ local function setStatus(e, status)
   if status ~= "open" and tiedId() == e.id then closeRaid() end
 end
 
-local function create(title)
+
+local ticks = {}          -- Add ticks (below, with everyone())
+local function create(title, kind)
   title = clean(title, MAX_TITLE)
   if title == "" then ns.status:SetText(ORANGE .. "Give the event a name first.|r") return nil end
   if not IsInGuild() then ns.status:SetText(ORANGE .. "You're not in a guild.|r") return nil end
@@ -576,8 +604,11 @@ local function create(title)
   local _, rank = GetGuildInfo("player")
   local id = me() .. ":" .. t
   while events()[id] do t = t + 1; id = me() .. ":" .. t end         -- two made in the same second stay two
-  local e = upsert(id, title, me(), rank or rankOf(me()) or "", t, "open", t, me())
-  if e then send(eventLine(e), "GUILD") end
+  local e = upsert(id, title, me(), rank or rankOf(me()) or "", t, "open", t, me(), kind)
+  if e then
+    send(eventLine(e), "GUILD")
+    if ticks then ticks.snapshot(e) end          -- everyone's counts now, for Add ticks once it's ended
+  end
   return e
 end
 
@@ -595,6 +626,66 @@ local function everyone(e)
   for _, n in pairs(best) do names[#names + 1] = n end
   table.sort(names)
   return names
+end
+
+-- Ticks from the addon alone: on an ended event, everyone on it gets +1 of its kind (CTA or HW, picked when it was
+-- made; older events go by their name) on their note. HAMR.lua works out each new note and hands the list to Update
+-- notes, where the officer pastes them by hand as always. The event is marked as ticked for every officer's HAMR
+-- (E's 11th field), so nobody adds them twice.
+function ticks.kindOf(e)
+  if e.kind then return e.kind end
+  local t = " " .. (e.title or ""):upper() .. " "
+  if t:find("[^%a]HW[^%a]") or t:find("HELP WANTED", 1, true) then return "hw" end
+  return "cta"
+end
+function ticks.label(e) return ticks.kindOf(e) == "hw" and "HW" or "CTA" end
+function ticks.by(e)
+  local who, at = tostring(e.ticked or ""):match("^([^:]+):(%d+)$")
+  return who, tonumber(at)
+end
+-- The base: everyone's counts when the event was made (read by its creator, shared as B lines, kept by everyone). Add
+-- ticks works from it, so its new notes are the same for every officer and pressing it again never adds twice: a note
+-- already at base +1 is done, one still at base gets +1, any other has been changed by someone (flagged). People
+-- the base doesn't have (joined later, or the event was made by an older HAMR) get theirs at the first Add ticks,
+-- shared the same way.
+function ticks.takeBase(e, items)
+  e.base = type(e.base) == "table" and e.base or {}
+  for _, item in ipairs(items) do
+    local name, c, h = tostring(item):match("^(.-):(%d+):(%d+)$")
+    name = name and ns.trim(name)
+    if name and name ~= "" and not e.base[name] then e.base[name] = { cta = tonumber(c), hw = tonumber(h) } end
+  end
+end
+function ticks.baseLines(e)
+  local items = {}
+  for name, b in pairs(e.base or {}) do items[#items + 1] = name .. ":" .. b.cta .. ":" .. b.hw end
+  table.sort(items)
+  return chunked("B\t" .. e.id .. "\t", items)
+end
+function ticks.shareBase(e, rows)            -- rows from ns.readNotes: { name, cta, hw }, only the ones it lacks
+  local items = {}
+  for _, r in ipairs(rows) do
+    if not (e.base and e.base[r.name]) then items[#items + 1] = r.name .. ":" .. r.cta .. ":" .. r.hw end
+  end
+  if #items == 0 then return end
+  ticks.takeBase(e, items)
+  for _, m in ipairs(chunked("B\t" .. e.id .. "\t", items)) do send(m, "GUILD") end
+end
+function ticks.snapshot(e, after)
+  if not ns.readNotes then if after then after() end return end
+  ns.readNotes(function(rows)
+    ticks.shareBase(e, rows)
+    if after then after() end
+  end)
+end
+function ticks.add(e)
+  if not ns.addTicks or e.status == "deleted" then return end
+  if not e.ticked then                         -- the first time: who started it, for the button's tooltip
+    e.ticked = me() .. ":" .. ns.now()
+    e.changed, e.changedBy = math.max(ns.now(), (e.changed or 0) + 1), me()
+    send(eventLine(e), "GUILD")
+  end
+  ticks.snapshot(e, function() ns.addTicks(everyone(e), ticks.kindOf(e), e.title, e.base) end)
 end
 
 local function exportText(e)
@@ -627,6 +718,9 @@ local function answerAsk(name, outcome)
   end
 end
 
+-- byClick: invites go out through the RFD tab's Invite button, a batch per click (a secure button running /invite,
+-- which the game allows), once the game has refused an invite from HAMR itself. Otherwise HAMR invites by itself:
+-- the group fills, becomes a raid and keeps inviting up to the raid size, with no clicks (what the officers want).
 invites = { run = nil, byClick = false }
 local inviteFrame = CreateFrame("Frame")
 inviteFrame:Hide()
@@ -642,6 +736,23 @@ for _, a in ipairs({ { "ERR_ALREADY_IN_GROUP_S", "busy" }, { "ERR_BAD_PLAYER_NAM
                      { "ERR_RAID_MEMBER_ADDED_S", "joined" }, { "ERR_PLAYER_WRONG_FACTION", "missing" } }) do
   local p = pattern(_G[a[1]])
   if p then ANSWERS[#ANSWERS + 1] = { p, a[2] } end
+end
+
+-- "You have invited X to join your group.": the game sent it. An invite with no word back within a few seconds
+-- (neither that nor an answer) is said in chat once, with the name it went to: it's how a refused invite shows.
+local SENT = pattern(_G.ERR_INVITE_PLAYER_S)
+invites.confirmed = {}
+function invites.watch(name, sentAs)
+  local k, at = nameKey(name), GetTime()
+  C_Timer.After(4, function()
+    if (invites.confirmed[k] or 0) >= at or not pending[k] then return end
+    answerAsk(name, "the game didn't send the invite")
+    if not invites.toldSilent then
+      invites.toldSilent = true
+      ns.say(ORANGE .. "The game didn't confirm the invite to " .. sentAs .. ". /hamr errors may say why; if it's empty, the game "
+             .. "dropped it without a word.|r")
+    end
+  end)
 end
 
 local function inviteCall(name)
@@ -741,9 +852,16 @@ local function inviteNext(fromClick)
   if not run then return end
   if not canInvite() then stopInvites(ORANGE .. "Only the raid leader or an assistant can invite.|r") return end
   if IsInGroup() and not IsInRaid() then
-    if UnitIsGroupLeader("player") then convertToRaid() end
-    run.wait = GetTime() + 1             -- the raid takes a moment to exist
-    if not fromClick then return end
+    if ns.autoRaid == false then          -- the officer makes the raid: a party holds five
+      if GetNumGroupMembers() + pendingFor(run.e) >= 5 then
+        stopInvites(ORANGE .. "Your party is full: press Make raid (RFD tab) to invite more.|r")
+        return
+      end
+    else
+      if UnitIsGroupLeader("player") then convertToRaid() end
+      run.wait = GetTime() + 1             -- the raid takes a moment to exist
+      if not fromClick then return end
+    end
   end
   if not IsInGroup() and pendingFor(run.e) >= 4 then       -- a party holds five: wait for someone to accept
     -- People who asked are worth waiting for (an invite not answered in 75 s stops counting, and the next go out).
@@ -766,6 +884,7 @@ local function inviteNext(fromClick)
   if ok then
     run.counts.sent = (run.counts.sent or 0) + 1
     pending[nameKey(name)] = { name = name, at = GetTime(), id = run.e.id }
+    invites.watch(name, inviteName(name))
   end
   ns.status:SetText("Inviting " .. name .. " (" .. #run.names .. " left)")
   if draw then draw() end
@@ -780,11 +899,55 @@ local function startInvites(e, r, names, offline)
                   lastSent = GetTime(), wait = 0, gap = INVITE_GAP, fromAsk = {} }
   scan(true)
   if invites.byClick then
-    ns.status:SetText("The game wants a click for each invite: press Invite next.")
+    ns.status:SetText(GREEN .. #names .. " to invite: press Invite on the RFD tab.|r")
     if draw then draw() end
     return
   end
   inviteFrame:Show()
+end
+
+-- Click mode: how many the next click may invite (a party holds five, and a raid its size), and why not, if none.
+function invites.room(run)
+  if not canInvite() then return 0, "Only the leader or an assistant can invite." end
+  local out = pendingFor(run.e)
+  if not IsInGroup() then
+    return math.max(0, 4 - out), "Wait for someone to accept: a party holds five."
+  end
+  local n = GetNumGroupMembers()
+  if not IsInRaid() then
+    if ns.autoRaid ~= false and UnitIsGroupLeader("player") then convertToRaid(); return 0, "Making it a raid..." end
+    return math.max(0, 5 - n - out), "Your party is full: Make raid to invite more."
+  end
+  return math.max(0, RAID_MAX - n - out), "The raid is full (" .. RAID_MAX .. ")."
+end
+-- The names the next click sends: not in your group yet, as many as there's room for, 10 at most.
+function invites.batch()
+  local run = invites.run
+  if not run then return {} end
+  local here = {}
+  for n in pairs(groupNow()) do here[nameKey(n)] = true end
+  for i = #run.names, 1, -1 do if here[nameKey(run.names[i])] then table.remove(run.names, i) end end
+  local room, why = invites.room(run)
+  local list = {}
+  for i = 1, math.min(room, 10, #run.names) do list[i] = run.names[i] end
+  return list, (#list == 0 and #run.names > 0) and why or nil
+end
+-- After the button ran /invite for them: they're out, like an invite from the timer.
+function invites.clicked(list)
+  local run = invites.run
+  if not run then return end
+  for _, name in ipairs(list) do
+    for i, n in ipairs(run.names) do if n == name then table.remove(run.names, i) break end end
+    run.counts.sent = (run.counts.sent or 0) + 1
+    pending[nameKey(name)] = { name = name, at = GetTime(), id = run.e.id }
+    acted("invite to " .. name)
+    invites.watch(name, inviteName(name))
+  end
+  run.lastSent = GetTime()
+  ns.status:SetText("Invited " .. table.concat(list, ", ") .. (#run.names > 0 and (". " .. #run.names .. " still to invite.") or "."))
+  if #run.names == 0 then invites.run = nil end
+  if ns.announceFill then ns.announceFill() end
+  if draw then draw() end
 end
 
 inviteFrame:SetScript("OnUpdate", function(self)
@@ -795,6 +958,82 @@ inviteFrame:SetScript("OnUpdate", function(self)
   inviteNext(false)
 end)
 
+-- Your group by hand, for following the raid leader's orders (moving a raid to another layer, say), whatever the
+-- events are doing. Save group keeps who's in it now, with the event you track (if any), in a short history per
+-- character; Disband saves it first, then removes everyone and leaves (the game wants a click for that: all of it
+-- happens in the one click). Re-invite on a saved group, or on one of the tracked event's raids, invites whoever of
+-- it isn't in your group, through the same paced invites, skipping guildies the roster shows offline. Nothing here
+-- is automatic.
+local grp = { KEEP = 8 }
+grp.GROUP = { id = "group", title = "your saved group", status = "open", raids = {}, people = {} }
+function grp.history()
+  local list = store().saved[me()]
+  if type(list) ~= "table" or list.names then list = {}; store().saved[me()] = list end
+  return list
+end
+function grp.saveGroup(how)
+  local names = {}
+  for n in pairs(groupNow()) do if not isMe(n) then names[#names + 1] = n end end
+  table.sort(names)
+  if #names == 0 then return 0 end
+  local e = tiedId() and events()[tiedId()]
+  local entry = { names = names, at = ns.now(), how = how or "saved", event = e and e.title or nil }
+  local list = grp.history()
+  table.insert(list, 1, entry)
+  while #list > grp.KEEP do table.remove(list) end
+  return #names
+end
+function grp.savedGroup() return grp.history()[1] end
+-- Who of names isn't in your group now: online ones to invite, and how many the roster shows offline.
+function grp.missingOf(names)
+  local list, offline, here = {}, 0, {}
+  for n in pairs(groupNow()) do here[nameKey(n)] = true end
+  for _, n in ipairs(names or {}) do
+    if not here[nameKey(n)] and not isMe(n) then
+      if isOffline(n) then offline = offline + 1 else list[#list + 1] = fullName(n) end
+    end
+  end
+  return list, offline
+end
+function grp.missingSaved() local s = grp.savedGroup() return grp.missingOf(s and s.names) end
+-- source: what's being re-invited (a saved entry or a raid), so its own button can say Stop.
+function grp.reinvite(names, offline, source)
+  if ns.raidInvites == false then ns.status:SetText("Raid invites are off in HAMR's options.") return end
+  if not canInvite() then ns.status:SetText(ORANGE .. "Only the leader or an assistant can invite.|r") return end
+  if #names == 0 then ns.status:SetText("Everyone is here" .. ((offline or 0) > 0 and (" (" .. offline .. " offline)") or "") .. ".") return end
+  if invites.run then stopInvites() end
+  invites.run = { e = grp.GROUP, names = names, offline = offline or 0, counts = {}, busy = {},
+                  lastSent = GetTime(), wait = 0, gap = INVITE_GAP, fromAsk = {}, group = true, source = source }
+  if invites.byClick then ns.status:SetText(GREEN .. #names .. " to invite: press Invite.|r") return end
+  inviteFrame:Show()
+end
+function grp.reinviteSaved()
+  local s = grp.savedGroup()
+  local names, offline = grp.missingOf(s and s.names)
+  grp.reinvite(names, offline, s)
+end
+function grp.disbandGroup()
+  if not IsInGroup() then ns.status:SetText("You aren't in a group.") return end
+  if not UnitIsGroupLeader("player") then ns.status:SetText(ORANGE .. "Only the group's leader can disband it.|r") return end
+  if invites.run then stopInvites() end
+  local n = grp.saveGroup("disbanded")
+  local kick = (C_PartyInfo and C_PartyInfo.UninviteUnit) or UninviteUnit
+  local leave = (C_PartyInfo and C_PartyInfo.LeaveParty) or LeaveParty
+  for name in pairs(groupNow()) do
+    if not isMe(name) and kick then acted("removing " .. name); pcall(kick, inviteName(name)) end
+  end
+  if leave then pcall(leave) end
+  ns.status:SetText(GREEN .. "Disbanded. " .. n .. " saved: Re-invite brings them back.|r")
+end
+-- Make raid: the party you lead becomes a raid, now (the checkbox beside it does it by itself).
+function grp.makeRaid()
+  if not (IsInGroup() and not IsInRaid() and UnitIsGroupLeader("player")) then return end
+  local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid
+  if convert then acted("turning the party into a raid"); pcall(convert) end
+end
+ns.group = { save = grp.saveGroup, saved = grp.savedGroup, history = grp.history, missing = grp.missingSaved,
+             reinvite = grp.reinviteSaved, disband = grp.disbandGroup, makeRaid = grp.makeRaid }
+
 local listen = CreateFrame("Frame")
 listen:RegisterEvent("CHAT_MSG_SYSTEM")
 listen:RegisterEvent("UI_ERROR_MESSAGE")
@@ -804,6 +1043,8 @@ listen:SetScript("OnEvent", function(_, event, a, b)
   local run = invites.run
   if event == "CHAT_MSG_SYSTEM" then
     local text = tostring(a or "")
+    local sentTo = SENT and text:match(SENT)
+    if sentTo then invites.confirmed[nameKey(sentTo)] = GetTime() end
     for _, ans in ipairs(ANSWERS) do
       local who = text:match(ans[1])
       if who then
@@ -822,12 +1063,16 @@ listen:SetScript("OnEvent", function(_, event, a, b)
       promoteBlocked = true
       ns.say("The game doesn't let addons give raid assist here: HAMR stops trying until you /reload.")
     end
+    if a == "HAMR" and tostring(b):lower():find("uninvite") then
+      ns.say(ORANGE .. "The game didn't let HAMR remove people from the group: disband it from the raid window.|r")
+      return
+    end
     if run and a == "HAMR" and tostring(b):lower():find("invite") then
       invites.byClick = true            -- from now on, one invite per click
       unpend(run.current)
       table.insert(run.names, 1, run.current)
       inviteFrame:Hide()
-      ns.status:SetText(ORANGE .. "The game only lets addons invite on a click: press Invite next for each.|r")
+      ns.status:SetText(ORANGE .. "The game only lets addons invite on a click: press Invite on the RFD tab.|r")
       if draw then draw() end
     end
     return
@@ -1178,7 +1423,9 @@ local function heard(text, sender, where)
   noteAsk(name, where, "invited by you")
   local fresh = not (invites.run and invites.run.e == e)
   inviteAsker(e, name)
-  if fresh then ns.say(name .. " asked for " .. keyword() .. " (" .. where .. "): inviting them for " .. e.title .. ".") end
+  if fresh then
+    ns.say(name .. " asked for " .. keyword() .. " (" .. where .. ")" .. (invites.byClick and ": press Invite on HAMR's RFD tab." or (": inviting them for " .. e.title .. ".")))
+  end
   announceFill()          -- the place is spoken for: if that was the last one, the next officer takes over now
 end
 local listenAsk = CreateFrame("Frame")
@@ -1207,7 +1454,7 @@ function ns.onEventMessage(p, channel, sender)
   if kind == "E" then
     local old = events()[p[2] or ""]
     if p[7] == "deleted" and old and ns.shortName(clean(p[9], 40)) ~= ns.shortName(old.by) then return end     -- only its creator deletes it
-    local e, new = upsert(p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9])
+    local e, new = upsert(p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11])
     if e and new and tiedId() == e.id and e.status ~= "open" then scan() end
     changed = new
   elseif kind == "P" then
@@ -1226,6 +1473,13 @@ function ns.onEventMessage(p, channel, sender)
       local fresh = addToRaid(r, names)
       for _, n in ipairs(fresh) do unwait(n) end           -- in a raid now: nobody needs to invite them
       changed = #fresh > 0
+    end
+  elseif kind == "B" then                    -- the notes' counts when the event was made
+    local e = events()[p[2] or ""]
+    if e and e.status ~= "deleted" and p[3] then
+      local items = {}
+      for item in tostring(p[3]):gmatch("[^,]+") do items[#items + 1] = item end
+      ticks.takeBase(e, items)
     end
   elseif kind == "W" then                    -- another officer invited these from the waiting list
     for item in (p[3] or ""):gmatch("[^,]+") do unwait(ns.trim(item)) end
@@ -1281,6 +1535,7 @@ function ns.onQuery(sender)        -- someone just logged in: tell them what's o
         table.sort(rn)
         for _, m in ipairs(raidLines(e, r.key, rn)) do send(m, "WHISPER", sender) end
       end
+      if e.base then for _, m in ipairs(ticks.baseLines(e)) do send(m, "WHISPER", sender) end end
     end
     if tiedId() and sentLeader and sentCount > 0 then
       send(table.concat({ "L", tiedId(), sentLeader, sentCount, store().raid[me()] or "" }, "\t"), "WHISPER", sender)
@@ -1299,9 +1554,17 @@ watcher:SetScript("OnEvent", function(_, event)
     for k in pairs(pending) do pending[k] = nil end
   end
   wasGrouped = IsInGroup()
+  -- Someone accepted: the party becomes a raid, whether or not invites are still going out (the last one may have
+  -- left before anyone accepted; that left a party in the 2026-12-01 test). While you track an event, invite, or
+  -- have invites out; not with "Make raid by itself" unticked.
+  if event == "GROUP_ROSTER_UPDATE" and IsInGroup() and not IsInRaid() and UnitIsGroupLeader("player")
+     and (tiedId() or invites.run or next(pending)) then
+    convertToRaid()
+  end
   scan()
   if event ~= "RAID_TARGET_UPDATE" then promoteAssists() end
   announceFill()
+  if draw then draw() end          -- the keyword's tab: who's in your group, Re-invite's count
 end)
 C_Timer.NewTicker(SCAN, function()
   scan()
@@ -1320,7 +1583,7 @@ panel:Hide()
 table.insert(ns.panels, panel)
 
 local nameBox = CreateFrame("EditBox", nil, panel)
-nameBox:SetSize(250, 22)
+nameBox:SetSize(170, 22)
 nameBox:SetPoint("TOPLEFT", 0, 0)
 nameBox:SetAutoFocus(false)
 nameBox:SetMaxLetters(MAX_TITLE)
@@ -1331,15 +1594,36 @@ nameBack:SetAllPoints()
 nameBack:SetColorTexture(0, 0, 0, 0.45)
 local namePrompt = nameBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 namePrompt:SetPoint("LEFT", 7, 0)
-namePrompt:SetText("New event's name, e.g. CTA Nov 22")
+namePrompt:SetText("New event's name")
 nameBox:SetScript("OnEditFocusGained", function() namePrompt:Hide() end)
 nameBox:SetScript("OnEditFocusLost", function(self) if self:GetText() == "" then namePrompt:Show() end end)
 nameBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
 local startButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-startButton:SetSize(80, 22)
-startButton:SetPoint("LEFT", nameBox, "RIGHT", 6, 0)
+startButton:SetSize(70, 22)
 startButton:SetText("Create")
+-- What the event is worth, picked when it's made: one tick of CTA or HW for everyone on it (Add ticks, once ended).
+ticks.pick = "cta"
+ticks.radios = {}
+for i, k in ipairs({ "cta", "hw" }) do
+  local r = CreateFrame("CheckButton", nil, panel)
+  r:SetSize(20, 20)
+  r:SetPoint("LEFT", nameBox, "RIGHT", 6 + (i - 1) * 50, 0)
+  r:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+  r:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+  r:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+  r:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  local label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  label:SetPoint("LEFT", r, "RIGHT", 1, 0)
+  label:SetText(k == "cta" and "CTA" or "HW")
+  r:SetChecked(k == ticks.pick)
+  r:SetScript("OnClick", function()
+    ticks.pick = k
+    for kk, other in pairs(ticks.radios) do other:SetChecked(kk == k) end
+  end)
+  ticks.radios[k] = r
+end
+startButton:SetPoint("LEFT", nameBox, "RIGHT", 108, 0)
 
 local past = CreateFrame("CheckButton", nil, panel)
 past:SetSize(22, 22)
@@ -1381,25 +1665,6 @@ for i = 1, SHOWN do
   local glow = b:CreateTexture(nil, "HIGHLIGHT")
   glow:SetAllPoints()
   glow:SetColorTexture(1, 0.82, 0, 0.08)
-  b.text:SetPoint("RIGHT", -184, 0)
-  b.rfd = CreateFrame("CheckButton", nil, b)
-  b.rfd:SetSize(20, 20)
-  b.rfd:SetPoint("RIGHT", b.go, "LEFT", -34, 0)
-  b.rfd:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
-  b.rfd:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
-  b.rfd:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
-  b.rfd:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
-  b.rfdLabel = b.rfd:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  b.rfdLabel:SetPoint("LEFT", b.rfd, "RIGHT", 1, 0)
-  b.rfd:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine(keyword() .. ": take asks for this event")
-    GameTooltip:AddLine("While you track it, guildies who " .. (ns.whisperInvites ~= false and "whisper you or " or "") .. "say \"" .. keyword() .. "\" in guild chat are invited."
-                        .. (ns.untickFull ~= false and " It unticks itself when your raid is full." or "")
-                        .. " Just for you: each officer ticks it for themselves. Rebuild and Invite missing work without it.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  b.rfd:SetScript("OnLeave", function() GameTooltip:Hide() end)
   picks[i] = b
 end
 
@@ -1411,20 +1676,12 @@ local whoButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 whoButton:SetSize(100, 20)
 whoButton:SetPoint("TOPRIGHT", -4, -146)
 whoButton:SetText("Who's on it")
-local allButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-allButton:SetSize(130, 20)
-allButton:SetPoint("RIGHT", whoButton, "LEFT", -6, 0)
-allButton:SetScript("OnEnter", function(self)
-  GameTooltip:SetOwner(self, "ANCHOR_TOP")
-  GameTooltip:AddLine("Invite all")
-  GameTooltip:AddLine("Invites everyone on the event who isn't in your group, the latest raid's people first, "
-                      .. "until the raid is full. Offline guildies are skipped; whoever is in another raid says so.", 1, 1, 1, true)
-  GameTooltip:Show()
-end)
-allButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+ticks.button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+ticks.button:SetSize(120, 20)
+ticks.button:SetPoint("RIGHT", whoButton, "LEFT", -6, 0)
 local deleteButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 deleteButton:SetSize(80, 20)
-deleteButton:SetPoint("RIGHT", allButton, "LEFT", -6, 0)
+deleteButton:SetPoint("RIGHT", ticks.button, "LEFT", -6, 0)
 deleteButton:SetText("Delete")
 raidHead:SetJustifyH("LEFT")
 local raidRows = {}
@@ -1450,7 +1707,8 @@ local function rowText(e)
   local rank = rankOf(e.by) or e.rank
   local seen, helpers = #everyone(e), #assists(e)
   local total, raids = liveOf(e)
-  local line1 = GOLD .. e.title .. "|r"
+  local kind = e.kind and ((e.kind == "hw" and "|cff6fb7ff" or "|cffff9a2e") .. (e.kind == "hw" and "HW" or "CTA") .. "|r  ") or ""
+  local line1 = kind .. GOLD .. e.title .. "|r"
   if total > 0 then line1 = line1 .. GREEN .. "   " .. total .. " in " .. (#raids == 1 and "1 raid" or (#raids .. " raids")) .. " now|r" end
   if tiedId() == e.id then line1 = line1 .. GREEN .. "   · yours|r" end
   if e.status == "archived" then line1 = line1 .. GREY .. "   ended by " .. (e.changedBy or "?") .. "|r" end
@@ -1487,13 +1745,37 @@ local function whoText(e)
     lines[#lines + 1] = (#lines > 0 and "Not in a raid HAMR saw" or "Everyone") .. " (" .. #rest .. "):"
     lines[#lines + 1] = table.concat(rest, ", ")
   end
+  -- Overlord: of the people on it, how many were heard using it since you logged in (at least that many have it).
+  local seen, all = 0, everyone(e)
+  for _, n in ipairs(all) do if (ns.overlordSeen or {})[ns.lower(firstWord(ns.shortName(n)))] then seen = seen + 1 end end
+  if #all > 0 then
+    table.insert(lines, 1, "")
+    table.insert(lines, 1, "Overlord: " .. seen .. " of " .. #all .. " (" .. math.floor(seen * 100 / #all + 0.5) .. "%) heard using it since you logged in."
+                           .. " At least that many have it: someone who hasn't sent anything yet isn't known.")
+  end
   return table.concat(lines, "\n")
 end
 
 local deleteFor, deleteUntil = nil, 0
 local function drawRaids(e)
   for _, b in ipairs(raidRows) do b:Hide() end
-  if not e then raidHead:SetText(""); whoButton:Hide(); deleteButton:Hide(); allButton:Hide() return end
+  if not e then raidHead:SetText(""); whoButton:Hide(); deleteButton:Hide(); ticks.button:Hide() return end
+  -- Add ticks: an ended event, once (for every officer). Before it ends, the button says so.
+  local who, at = ticks.by(e)
+  ticks.button:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Add one " .. ticks.label(e) .. " tick for everyone on it")
+    GameTooltip:AddLine("Works out everyone's new note (their count when the event was made, +1) and opens Update notes with the "
+                        .. "list. Safe to press again, by any officer: notes already done show as done"
+                        .. (e.status == "open" and ". Still going: press it again at the end for whoever came later." or "."), 1, 1, 1, true)
+    if who then GameTooltip:AddLine("First added by " .. who .. (at and (", " .. date("%b %d %H:%M", at)) or "") .. ".", 0.7, 0.7, 0.7, true) end
+    GameTooltip:Show()
+  end)
+  ticks.button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  ticks.button:SetScript("OnClick", function() ticks.add(e); draw() end)
+  ticks.button:SetText("Add " .. ticks.label(e) .. " ticks")
+  if #everyone(e) > 0 then ticks.button:Enable() else ticks.button:Disable() end
+  ticks.button:Show()
   -- Delete: the creator's own events only, and a second click within 5 seconds to be sure.
   if ns.shortName(e.by) == me() then
     local armed = deleteFor == e.id and GetTime() < deleteUntil
@@ -1518,31 +1800,6 @@ local function drawRaids(e)
                 whoText(e), "Back", function() showEvents() end)
   end)
   if #everyone(e) > 0 then whoButton:Show() else whoButton:Hide() end
-  -- Invite all: into your raid (or a new one when you're not in a group), for reforming on another layer.
-  local run = invites.run
-  allButton:Enable()
-  if e.status ~= "open" or ns.raidInvites == false or #everyone(e) == 0 then
-    allButton:Hide()
-  elseif run and run.all and run.e == e then
-    allButton:SetText((invites.byClick and run.names[1]) and "Invite next" or "Stop")
-    allButton:SetScript("OnClick", function()
-      if invites.byClick and run.names[1] then inviteNext(true) else stopInvites("Stopped.") end
-    end)
-    allButton:Show()
-  else
-    local names = missingFromAll(e)
-    allButton:SetText("Invite all (" .. #names .. ")")
-    allButton:SetScript("OnClick", function()
-      local fresh, off = missingFromAll(e)
-      local key = IsInGroup() and tiedId() == e.id and store().raid[me()]
-      local r = (key and e.raids[key]) or raidOf(e, newRaid(e))
-      startInvites(e, r, fresh, off)
-      if invites.run then invites.run.all = true end
-      draw()
-    end)
-    if #names == 0 then allButton:Disable() end
-    allButton:Show()
-  end
   local list = raidList(e)
   if #list == 0 then
     raidHead:SetText(e.status == "open" and (GREY .. "No raids yet: Track my raid.|r") or "")
@@ -1552,7 +1809,6 @@ local function drawRaids(e)
   local nowIn = {}
   for _, l in ipairs(liveRaids) do if l.raid then nowIn[l.raid] = (nowIn[l.raid] or 0) + l.count end end
   local mine = tiedId() == e.id and store().raid[me()] or nil
-  local inGroup = IsInGroup()
   local first = math.max(1, #list - RAIDS_SHOWN + 1)          -- the latest raids, if there are more than fit
   raidHead:SetText("Raids" .. GREY .. (first > 1 and ("  (last " .. RAIDS_SHOWN .. " of " .. #list .. ")") or "") .. "|r")
   for i = first, #list do
@@ -1561,31 +1817,7 @@ local function drawRaids(e)
     b.text:SetText((here and GREEN or GOLD) .. "Raid " .. i .. "|r" .. GREY .. "  started by " .. r.by .. " · " .. raidSize(r) .. " were in it"
                    .. (nowIn[r.key] and (" · " .. nowIn[r.key] .. " now") or "") .. (here and " · you're in it" or "") .. "|r")
     b.back:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
-    b.go:Enable()
-    if e.status ~= "open" or ns.raidInvites == false then
-      b.go:Hide()
-    elseif run and run.raid == r then
-      if invites.byClick and run.names[1] then
-        b.go:SetText("Invite next")
-        b.go:SetScript("OnClick", function() inviteNext(true) end)
-      else
-        b.go:SetText("Stop")
-        b.go:SetScript("OnClick", function() stopInvites("Stopped.") end)
-      end
-      b.go:Show()
-    elseif (here and inGroup) or not inGroup then
-      local names, offline = missingFrom(r)
-      b.go:SetText(inGroup and ("Invite " .. #names .. " missing") or ("Rebuild (" .. #names .. ")"))
-      b.go:SetScript("OnClick", function()
-        local fresh, off = missingFrom(r)
-        startInvites(e, r, fresh, off)
-        draw()
-      end)
-      if #names == 0 then b.go:Disable() end
-      b.go:Show()
-    else
-      b.go:Hide()          -- you're in another group: leave it first, or have someone in this raid invite
-    end
+    b.go:Hide()          -- re-inviting a raid is on the RFD tab
     b:Show()
   end
 end
@@ -1601,17 +1833,6 @@ draw = function()
       b.text:SetText(rowText(e))
       b.back:SetColorTexture(1, 0.82, 0, e.id == selected and 0.16 or (i % 2 == 0 and 0.03 or 0.06))
       b:SetScript("OnClick", function() selected = e.id; draw() end)
-      b.rfd:SetChecked(rfdOn(e))
-      b.rfdLabel:SetText(keyword())
-      b.rfd:SetScript("OnClick", function(self)
-        store().rfd[e.id] = self:GetChecked() and true or false
-        fullUnticked[e.id] = nil
-        announceFill(true)
-        if not store().rfd[e.id] and invites.run and invites.run.e == e then stopInvites("RFD is off for " .. e.title .. ".") end
-        selected = e.id
-        draw()
-      end)
-      if e.status == "open" and ns.raidInvites ~= false then b.rfd:Show() else b.rfd:Hide() end
       if e.status == "open" then
         local mine = tiedId() == e.id
         b.go:SetText(mine and "Stop tracking" or "Track my raid")
@@ -1663,7 +1884,7 @@ draw = function()
 end
 
 startButton:SetScript("OnClick", function()
-  local e = create(nameBox:GetText())
+  local e = create(nameBox:GetText(), ticks.pick)
   if not e then return end
   nameBox:SetText("")
   nameBox:ClearFocus()
@@ -1679,8 +1900,8 @@ panel:EnableMouseWheel(true)
 panel:SetScript("OnMouseWheel", function(_, delta) offset = offset - delta; draw() end)
 
 showEvents = function()
-  ns.open("events", "Events shared with the guild's HAMR users. Create one, then Track my raid: everyone in your group goes on its "
-          .. "list and stays on it. " .. GREY .. keyword() .. " ticked: Rebuild brings a raid back, Invite all reforms from everyone on it.|r")
+  ns.open("events", "Name an event, pick CTA or HW, Create. Then Track my raid: everyone in your group goes on its list. "
+          .. GREY .. "Once it's ended: Add ticks. Invites are on the RFD tab.|r")
   panel:Show()
   draw()
 end
@@ -1690,67 +1911,269 @@ ns.addTab("events", "Events", function() showEvents() end)
 -- The keyword's tab (named after it): the event you fill for, who else fills, how full each raid is, whose turn it
 -- is, and what came of everyone who asked.
 
+-- The keyword's tab (RFD): everything about building raids, in three parts. Your group (Save group, Disband, Make
+-- raid, and whether a party becomes a raid by itself); saved raids (your saved groups and the tracked event's raids,
+-- newest first, each with Re-invite); the event you track (take asks: the tick, Invite everyone on it, the officers
+-- filling and their layers, who's waiting). Who asked is a button at the bottom. The fields live in one table (`ui`):
+-- this file is near Lua's limit of 200 locals.
+local ui = { ROWS = 4, disbandArmed = -100 }
+local drawFill          -- below
 local fill = CreateFrame("Frame", nil, ns.frame)
 fill:SetPoint("TOPLEFT", 24, -146)
 fill:SetPoint("BOTTOMRIGHT", -24, 54)
 fill:Hide()
 table.insert(ns.panels, fill)
-local fillHead = fill:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-fillHead:SetPoint("TOPLEFT", 0, 0)
-fillHead:SetPoint("RIGHT", -150, 0)
-fillHead:SetJustifyH("LEFT")
-local fillTick = CreateFrame("CheckButton", nil, fill)
-fillTick:SetSize(22, 22)
-fillTick:SetPoint("TOPRIGHT", -110, 3)
-fillTick:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
-fillTick:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
-fillTick:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
-fillTick:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
-local fillTickLabel = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-fillTickLabel:SetPoint("LEFT", fillTick, "RIGHT", 2, 0)
-local fillWho = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-fillWho:SetPoint("TOPLEFT", 0, -30)
-fillWho:SetWidth(552)
-fillWho:SetJustifyH("LEFT")
-fillWho:SetJustifyV("TOP")
-local askHead = fill:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-askHead:SetPoint("TOPLEFT", fillWho, "BOTTOMLEFT", 0, -14)          -- below however many lines the officers take
-askHead:SetText("Who asked")
-local askText = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-askText:SetPoint("TOPLEFT", askHead, "BOTTOMLEFT", 0, -6)
-askText:SetWidth(552)
-askText:SetJustifyH("LEFT")
-askText:SetJustifyV("TOP")
 
-local function drawFill()
+function ui.text(font, x, y, width)
+  local t = fill:CreateFontString(nil, "OVERLAY", font)
+  t:SetPoint("TOPLEFT", x, y)
+  if width then t:SetWidth(width) end
+  t:SetJustifyH("LEFT")
+  return t
+end
+function ui.button(width, label, x, y)
+  local b = CreateFrame("Button", nil, fill, "UIPanelButtonTemplate")
+  b:SetSize(width, 22)
+  b:SetPoint("TOPLEFT", x, y)
+  b:SetText(label)
+  return b
+end
+function ui.tick(x, y, label)
+  local c = CreateFrame("CheckButton", nil, fill)
+  c:SetSize(22, 22)
+  c:SetPoint("TOPLEFT", x, y)
+  c:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+  c:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+  c:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+  c:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  c.label = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  c.label:SetPoint("LEFT", c, "RIGHT", 2, 0)
+  c.label:SetText(label)
+  return c
+end
+function ui.rule(y)
+  local t = fill:CreateTexture(nil, "ARTWORK")
+  t:SetPoint("TOPLEFT", 0, y)
+  t:SetPoint("TOPRIGHT", 0, y)
+  t:SetHeight(1)
+  t:SetColorTexture(1, 0.82, 0, 0.2)
+end
+
+-- Your group
+ui.groupHead = ui.text("GameFontNormal", 0, -4)
+ui.groupHead:SetText("Your group")
+ui.saveBtn = ui.button(96, "Save group", 86, 0)
+ui.disbandBtn = ui.button(96, "Disband", 186, 0)
+ui.raidBtn = ui.button(96, "Make raid", 286, 0)
+ui.autoRaid = ui.tick(388, 0, "Make raid by itself")
+
+-- Raid size (the options' "My raid is full at", here too): 39 keeps a place for someone moving layers.
+ui.capBox = CreateFrame("EditBox", nil, fill)
+ui.capBox:SetSize(34, 20)
+ui.capBox:SetPoint("TOPRIGHT", 0, -26)
+ui.capBox:SetAutoFocus(false)
+ui.capBox:SetMaxLetters(2)
+ui.capBox:SetNumeric(true)
+ui.capBox:SetFontObject(ChatFontNormal)
+ui.capBox:SetTextInsets(6, 6, 0, 0)
+ui.capBack = ui.capBox:CreateTexture(nil, "BACKGROUND")
+ui.capBack:SetAllPoints()
+ui.capBack:SetColorTexture(0, 0, 0, 0.5)
+ui.capLabel = fill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+ui.capLabel:SetPoint("RIGHT", ui.capBox, "LEFT", -6, 0)
+ui.capLabel:SetText("Raid size")
+function ui.saveCap(self)
+  ns.setOption("raidCap", tonumber(self:GetText()))
+  self:SetText(tostring(ns.raidCap or 40))
+  self:ClearFocus()
+  if drawFill then drawFill() end
+end
+ui.capBox:SetScript("OnEnterPressed", function(self) ui.saveCap(self) end)
+ui.capBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= tostring(ns.raidCap or 40) then ui.saveCap(self) end end)
+ui.capBox:SetScript("OnEscapePressed", function(self) self:SetText(tostring(ns.raidCap or 40)); self:ClearFocus() end)
+
+-- Saved raids
+ui.savedHead = ui.text("GameFontNormalSmall", 0, -30)
+ui.rows = {}
+for i = 1, ui.ROWS do
+  local b = CreateFrame("Frame", nil, fill)
+  b:SetSize(552, 22)
+  b:SetPoint("TOPLEFT", 0, -44 - (i - 1) * 24)
+  b.back = b:CreateTexture(nil, "BACKGROUND")
+  b.back:SetAllPoints()
+  b.back:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
+  b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  b.text:SetPoint("LEFT", 6, 0)
+  b.text:SetPoint("RIGHT", -128, 0)
+  b.text:SetJustifyH("LEFT")
+  b.text:SetWordWrap(false)
+  b.go = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
+  b.go:SetSize(120, 20)
+  b.go:SetPoint("RIGHT", -2, 0)
+  ui.rows[i] = b
+end
+ui.rule(-142)
+
+-- The event you track
+ui.onBack = fill:CreateTexture(nil, "BACKGROUND")          -- green while you take asks
+ui.onBack:SetPoint("TOPLEFT", -4, -144)
+ui.onBack:SetPoint("TOPRIGHT", 4, -144)
+ui.onBack:SetHeight(30)
+ui.onBack:SetColorTexture(0.31, 0.85, 0.42, 0.18)
+ui.onBack:Hide()
+ui.eventHead = ui.text("GameFontNormal", 0, -152, 230)
+ui.eventHead:SetWordWrap(false)
+ui.askTick = ui.tick(236, -148, "")
+ui.allBtn = ui.button(130, "Invite everyone", 422, -148)
+ui.allBtn:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_TOP")
+  GameTooltip:AddLine("Invite everyone on the event")
+  GameTooltip:AddLine("Everyone on the event who isn't in your group (the latest raid's people first), into your group. Offline guildies are skipped.", 1, 1, 1, true)
+  GameTooltip:Show()
+end)
+ui.allBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+ui.who = ui.text("GameFontHighlightSmall", 0, -178, 552)
+ui.who:SetJustifyV("TOP")
+
+local function rowTime(at) return date("%H:%M", at) end
+
+-- Saved raids, newest first: your saved groups, and the raids of the event you track.
+function ui.savedItems()
+  local items = {}
+  for _, s in ipairs(grp.history()) do
+    items[#items + 1] = { at = s.at or 0, names = s.names, source = s,
+                          text = GOLD .. (s.how == "disbanded" and "Disbanded " or "Saved ") .. rowTime(s.at or 0) .. "|r" .. GREY .. "  "
+                                 .. #s.names .. " people" .. (s.event and (" · " .. s.event) or "") .. "|r" }
+  end
+  local e = tiedId() and events()[tiedId()]
+  if e and belongs(e) then
+    local mine = store().raid[me()]
+    for i, r in ipairs(raidList(e)) do
+      local names = {}
+      for n in pairs(r.people) do names[#names + 1] = n end
+      items[#items + 1] = { at = r.at or 0, names = names, source = r,
+                            text = (mine == r.key and GREEN or GOLD) .. "Raid " .. i .. "|r" .. GREY .. "  " .. e.title .. " · by " .. r.by
+                                   .. " · " .. raidSize(r) .. " were in it" .. (mine == r.key and " · yours now" or "") .. "|r" }
+    end
+  end
+  table.sort(items, function(a, b) return a.at > b.at end)
+  return items
+end
+
+function ui.drawGroup()
+  local leadsParty = IsInGroup() and UnitIsGroupLeader("player")
+  if IsInGroup() then ui.saveBtn:Enable() else ui.saveBtn:Disable() end
+  if leadsParty then ui.disbandBtn:Enable() else ui.disbandBtn:Disable() end
+  if GetTime() - ui.disbandArmed > 4 then ui.disbandBtn:SetText("Disband") end
+  if leadsParty and not IsInRaid() then ui.raidBtn:Enable() else ui.raidBtn:Disable() end
+  ui.autoRaid:SetChecked(ns.autoRaid ~= false)
+  if not ui.capBox:HasFocus() then ui.capBox:SetText(tostring(ns.raidCap or 40)) end
+  local items = ui.savedItems()
+  ui.savedHead:SetText("Saved raids" .. GREY .. (#items == 0 and "   none yet: Save group, or Disband (it saves first), or track an event's raid"
+                                                   or ("   newest first" .. (#items > ui.ROWS and (", last " .. ui.ROWS .. " of " .. #items) or ""))) .. "|r")
+  local run = invites.run
+  for i, b in ipairs(ui.rows) do
+    local item = items[i]
+    if item then
+      b.text:SetText(item.text)
+      if run and run.group and run.source == item.source then
+        b.go:SetText("Stop")
+        b.go:SetScript("OnClick", function()
+          stopInvites("Stopped.")
+          drawFill()
+        end)
+        b.go:Enable()
+      else
+        local missing = grp.missingOf(item.names)
+        b.go:SetText("Re-invite (" .. #missing .. ")")
+        b.go:SetScript("OnClick", function()
+          local names, offline = grp.missingOf(item.names)
+          grp.reinvite(names, offline, item.source)
+          drawFill()
+        end)
+        if #missing > 0 and ns.raidInvites ~= false then b.go:Enable() else b.go:Disable() end
+      end
+      b:Show()
+    else
+      b:Hide()
+    end
+  end
+end
+
+ui.saveBtn:SetScript("OnClick", function()
+  local n = grp.saveGroup()
+  ns.status:SetText(n > 0 and (GREEN .. "Saved your group: " .. n .. " people.|r") or "Nobody to save: you're alone.")
+  drawFill()
+end)
+-- (Disband itself is a secure button laid over this one: see ui.secure below.)
+ui.raidBtn:SetScript("OnClick", function() grp.makeRaid(); C_Timer.After(0.5, function() drawFill() end) end)
+ui.autoRaid:SetScript("OnClick", function(self)
+  ns.setOption("autoRaid", self:GetChecked() and true or false)
+  drawFill()
+end)
+
+function ui.drawEvent(e)
+  local on = e and rfdOn(e)
+  ui.askTick.label:SetText(on and (GREEN .. "ON: taking asks (\"" .. keyword() .. "\")|r") or ("Take asks (\"" .. keyword() .. "\")"))
+  if on then ui.onBack:Show() else ui.onBack:Hide() end
+  if not e then
+    ui.eventHead:SetText(GREY .. "No event tracked|r")
+    ui.askTick:Hide(); ui.askTick.label:Hide(); ui.allBtn:Hide()
+    return
+  end
+  local total, raids = liveOf(e)
+  ui.eventHead:SetText(GOLD .. e.title .. "|r" .. (total > 0 and (GREEN .. "  " .. total .. " in " .. #raids .. (#raids == 1 and " raid" or " raids") .. "|r") or ""))
+  ui.askTick:SetChecked(rfdOn(e))
+  ui.askTick:SetScript("OnClick", function(self)
+    store().rfd[e.id] = self:GetChecked() and true or false
+    fullUnticked[e.id] = nil
+    announceFill(true)
+    if not store().rfd[e.id] and invites.run and invites.run.e == e and next(invites.run.fromAsk) then stopInvites("Not taking asks for " .. e.title .. ".") end
+    drawFill()
+  end)
+  ui.askTick:Show(); ui.askTick.label:Show()
+  local run = invites.run
+  ui.allBtn:Enable()
+  if run and run.all and run.e == e then
+    ui.allBtn:SetText("Stop")
+    ui.allBtn:SetScript("OnClick", function()
+      stopInvites("Stopped.")
+      drawFill()
+    end)
+  else
+    local names = missingFromAll(e)
+    ui.allBtn:SetText("Invite everyone (" .. #names .. ")")
+    ui.allBtn:SetScript("OnClick", function()
+      local fresh, off = missingFromAll(e)
+      local key = IsInGroup() and store().raid[me()]
+      local r = (key and e.raids[key]) or raidOf(e, newRaid(e))
+      startInvites(e, r, fresh, off)
+      if invites.run then invites.run.all = true end
+      drawFill()
+    end)
+    if #names == 0 or ns.raidInvites == false then ui.allBtn:Disable() end
+  end
+  ui.allBtn:Show()
+end
+
+drawFill = function()
+  if ui.tabLabel then ui.tabLabel() end          -- RFD ON / off on the tab, also when the tick changes here
   if not fill:IsVisible() then return end
+  ui.drawGroup()
   local e = tiedId() and events()[tiedId()]
   if not (e and e.status == "open" and belongs(e)) then e = nil end
-  fillTickLabel:SetText("Fill raids for it")
-  if not e then
-    fillHead:SetText(GREY .. "You aren't tracking an event. On Events, Track my raid on one, then come back.|r")
-    fillTick:Hide(); fillTickLabel:Hide()
-  else
-    local total, raids = liveOf(e)
-    fillHead:SetText(GOLD .. e.title .. "|r" .. (total > 0 and (GREEN .. "   " .. total .. " in " .. #raids .. (#raids == 1 and " raid" or " raids") .. " now|r") or ""))
-    fillTick:SetChecked(rfdOn(e))
-    fillTick:SetScript("OnClick", function(self)
-      store().rfd[e.id] = self:GetChecked() and true or false
-      fullUnticked[e.id] = nil
-      announceFill(true)
-      drawFill()
-      if draw then draw() end
-    end)
-    fillTick:Show(); fillTickLabel:Show()
-  end
+  ui.drawEvent(e)
   local lines = {}
+  if not e then
+    lines[#lines + 1] = GREY .. "To take asks: Track my raid on an event (Events tab), then tick Take asks here when the raid leader says it's your turn.|r"
+  end
   if testCap then
     lines[#lines + 1] = ORANGE .. "PRACTICE: raids count as full at " .. RAID_MAX .. ". /hamr testcap off (or /reload) for the real thing.|r"
   elseif RAID_MAX < 40 then
     lines[#lines + 1] = GREY .. "Your raid counts as full at " .. RAID_MAX .. " (HAMR's options), leaving room to move people between layers.|r"
   end
   if e and not rfdOn(e) and fullUnticked[e.id] then
-    lines[#lines + 1] = GREY .. "Your raid filled up, so " .. keyword() .. " unticked itself: asks go to the next raid. Tick it to take more.|r"
+    lines[#lines + 1] = GREY .. "Your raid filled up, so Take asks unticked itself: asks go to the next raid. Tick it to take more.|r"
   end
   if e and rfdOn(e) then           -- is this officer set to take asks?
     if ns.raidInvites == false then
@@ -1760,7 +2183,7 @@ local function drawFill()
     elseif ns.isOld and next(fillers[e.id] or {}) and (function() for _, f in ipairs(fillersOf(e)) do if ns.isOld(f.name) then return true end end end)() then
       lines[#lines + 1] = ORANGE .. "An officer below has an older HAMR: their raid may take more than its share. Ask them to update.|r"
     else
-      lines[#lines + 1] = GREEN .. "Ready. When it's your turn, HAMR invites whoever asks; nothing else to do.|r"
+      lines[#lines + 1] = GREEN .. "Taking asks: whoever says \"" .. keyword() .. "\" is invited when it's your turn.|r"
     end
   end
   if e then
@@ -1779,11 +2202,11 @@ local function drawFill()
       out = math.min(out, math.max(0, shown - math.max(1, f.inRaid or 0)))
       lines[#lines + 1] = iconText(f.icon) .. (turn and GREEN or (f.count >= RAID_MAX and GREY or "|cffffffff")) .. f.name .. "|r" .. GREY .. "   "
                           .. (out > 0 and (math.max(1, f.inRaid) .. " in, " .. out .. " invited: " .. shown) or shown) .. " / " .. RAID_MAX
-                          .. (f.count >= RAID_MAX and "   full" or "") .. "|r" .. (turn and (GREEN .. "   filling now: guild chat asks go here|r") or "")
+                          .. (f.count >= RAID_MAX and "   full" or "") .. "|r" .. (turn and (GREEN .. "   taking asks now|r") or "")
                           .. (isMe(f.name) and (GREY .. "   (you)|r") or (LAYER_TEXT[layerVs(f) or ""] or ""))
                           .. ((ns.isOld and ns.isOld(f.name)) and (ORANGE .. "   older HAMR: needs the update|r") or "")
     end
-    if #lines == 0 then lines[1] = GREY .. "Nobody is filling for it. Tick \"Fill raids for it\" to start: your raid takes the asks.|r" end
+    if #fillersOf(e) == 0 then lines[#lines + 1] = GREY .. "Nobody is taking asks for it right now.|r" end
     local wait = waitingFor(e)
     if #wait > 0 then
       local names = {}
@@ -1792,21 +2215,139 @@ local function drawFill()
                           .. "  (invited in order as a raid has room)|r"
     end
   end
-  fillWho:SetText(table.concat(lines, "\n"))
-  local out = {}
-  for i, a in ipairs(asks) do
-    if i > 9 then break end
-    local mins = math.floor((GetTime() - a.at) / 60)
-    local good = a.outcome == "joined" or a.outcome == "invited by you"
-    out[#out + 1] = (good and GREEN or GREY) .. a.name .. "|r" .. GREY .. "  (" .. a.where .. ", " .. (mins < 1 and "just now" or (mins .. " min ago")) .. "): |r" .. a.outcome
+  ui.who:SetText(table.concat(lines, "\n"))
+  ns.action:SetText("Who asked (" .. #asks .. ")")
+  ui.sync()
+end
+
+-- Secure buttons, the game's own kind: a click runs /invite or /uninvite as if the officer typed it, the only way an
+-- addon may invite on WoW Forever. They're parented to UIParent and placed over their spot by position, never
+-- anchored to HAMR's window, so the window stays free to close in combat (Guildy does the same). They're changed only
+-- out of combat. Invite sends the next batch (up to 10, as many as the group has room for); Disband arms on the first
+-- click and removes everyone on the second, saving the group first.
+function ui.secure(name, spot)
+  local b = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+  b:RegisterForClicks("AnyUp", "AnyDown")
+  b:Hide()
+  b.spot = spot
+  return b
+end
+function ui.isAction(down)          -- the edge the game acts on: key down or up, as its setting says
+  local onDown = GetCVarBool and GetCVarBool("ActionButtonUseKeyDown")
+  return (down and onDown and true) or (not down and not onDown) or false
+end
+function ui.place(b, show)
+  if not show then b:Hide() return end
+  local spot = b.spot
+  local left, bottom = spot:GetLeft(), spot:GetBottom()
+  if not (left and bottom) then b:Hide() return end
+  b:SetScale(spot:GetEffectiveScale() / UIParent:GetEffectiveScale())
+  b:SetSize(spot:GetWidth(), spot:GetHeight())
+  b:ClearAllPoints()
+  b:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+  b:SetFrameStrata(ns.frame:GetFrameStrata())
+  b:SetFrameLevel(ns.frame:GetFrameLevel() + 30)
+  b:Show()
+end
+
+ui.inviteSpot = CreateFrame("Frame", nil, fill)
+ui.inviteSpot:SetSize(330, 24)
+ui.inviteSpot:SetPoint("BOTTOMLEFT", 0, 0)
+ui.invite = ui.secure("HAMRInviteButton", ui.inviteSpot)
+ui.invite:SetScript("PostClick", function(self, _, down)
+  if not ui.isAction(down) or not (ui.batch and ui.batch[1]) then return end
+  local list = ui.batch
+  ui.batch = nil
+  invites.clicked(list)
+  ui.sync()
+end)
+ui.disband = ui.secure("HAMRDisbandButton", ui.disbandBtn)
+ui.disband:SetScript("PreClick", function(self, _, down)
+  if ui.isAction(down) and ui.armed then grp.saveGroup("disbanded") end         -- before anyone is removed
+end)
+ui.disband:SetScript("PostClick", function(self, _, down)
+  if not ui.isAction(down) then return end
+  if ui.armed then
+    ui.armed = nil
+    local leave = (C_PartyInfo and C_PartyInfo.LeaveParty) or LeaveParty
+    if leave then pcall(leave) end
+    ns.status:SetText(GREEN .. "Disbanded. Your group is saved: Re-invite brings it back.|r")
+  else
+    ui.armed = GetTime()
+    ns.status:SetText("Disband removes everyone and leaves. Your group is saved first, for Re-invite.")
+    C_Timer.After(4.1, function() if ui.armed and GetTime() - ui.armed > 4 then ui.armed = nil; ui.sync() end end)
   end
-  askText:SetText(#out > 0 and table.concat(out, "\n") or (GREY .. "Nobody yet. A guildie whispers you, or says in guild chat, just \"" .. keyword() .. "\".|r"))
+  ui.sync()
+  drawFill()
+end)
+
+function ui.short(list)
+  local text = table.concat(list, ", ")
+  return #text > 34 and (text:sub(1, 32) .. "...") or text
+end
+function ui.sync()
+  if InCombatLockdown and InCombatLockdown() then return end
+  local shown = fill:IsVisible()
+  local run = invites.run
+  local b = ui.invite
+  if shown and run and invites.byClick then
+    local list, why = invites.batch()
+    local lines = {}
+    for i, n in ipairs(list) do lines[i] = "/invite " .. inviteName(n) end
+    ui.batch = list
+    b:SetAttribute("type", #list > 0 and "macro" or nil)
+    b:SetAttribute("macrotext", table.concat(lines, "\n"))
+    b:SetText(#list > 0 and ("Invite " .. #list .. ": " .. ui.short(list)) or (why or "Nobody to invite"))
+    if #list > 0 then b:Enable() else b:Disable() end
+    ui.place(b, true)
+  else
+    ui.batch = nil
+    b:SetAttribute("type", nil)
+    ui.place(b, false)
+  end
+  local d = ui.disband
+  if shown and IsInGroup() and UnitIsGroupLeader("player") then
+    local lines = {}
+    if ui.armed then for n in pairs(groupNow()) do if not isMe(n) then lines[#lines + 1] = "/uninvite " .. inviteName(n) end end end
+    d:SetAttribute("type", "macro")
+    d:SetAttribute("macrotext", table.concat(lines, "\n"))
+    d:SetText(ui.armed and (ORANGE .. "Sure? Click again|r") or "Disband")
+    ui.place(d, true)
+    ui.disbandBtn:SetAlpha(0)
+  else
+    ui.armed = nil
+    d:SetAttribute("type", nil)
+    ui.place(d, false)
+    ui.disbandBtn:SetAlpha(1)
+  end
+end
+ui.since = 0
+fill:SetScript("OnUpdate", function(_, elapsed)          -- follows the window when it's moved
+  ui.since = ui.since + elapsed
+  if ui.since < 0.5 then return end
+  ui.since = 0
+  ui.sync()
+end)
+fill:SetScript("OnHide", function() ui.sync() end)
+
+-- Who asked, and what came of it: a page of its own, Back returns.
+function ui.askList()
+  local out = {}
+  for _, a in ipairs(asks) do
+    local mins = math.floor((GetTime() - a.at) / 60)
+    out[#out + 1] = a.name .. "  (" .. a.where .. ", " .. (mins < 1 and "just now" or (mins .. " min ago")) .. "): " .. a.outcome
+  end
+  return #out > 0 and table.concat(out, "\n") or ("Nobody yet. A guildie whispers you, or says in guild chat, just \"" .. keyword() .. "\".")
 end
 
 local function showFill()
-  ns.open("rfd", "Officers fill raids one at a time: whoever says \"" .. keyword() .. "\" in guild chat goes to the fullest raid that has room, and the next "
-          .. "officer takes over when it's full. A whisper is for the officer whispered.")
+  ns.open("rfd", "Raid building, on the raid leader's word. Your group: save, disband, re-invite. The event you track: tick Take asks when "
+          .. "it's your turn; it unticks itself when your raid is full.")
   fill:Show()
+  ns.action:SetScript("OnClick", function()
+    ns.showText("rfd", "Who asked for \"" .. keyword() .. "\", newest first, and what came of it.", ui.askList(), "Back", function() ns.showTab("rfd") end)
+  end)
+  ns.action:Show()
   drawFill()
 end
 local fillTab = ns.addTab("rfd", "RFD", function() showFill() end)
@@ -1817,19 +2358,25 @@ function ns.setTestCap(n)
   announceFill(true)
   drawFill()
 end
+-- The tab's name turns green while you take asks for the event you track, whatever tab is showing.
+function ui.tabLabel()
+  local e = tiedId() and events()[tiedId()]
+  local on = e and e.status == "open" and belongs(e) and rfdOn(e)
+  fillTab.label:SetText(on and (GREEN .. keyword() .. " ON|r") or keyword())
+end
 local redrawFill = draw
-draw = function() redrawFill(); drawFill() end
+draw = function() ui.tabLabel(); redrawFill(); drawFill() end
 
 function ns.onOptions()
   setCap()
-  fillTab.label:SetText(keyword())
+  ui.tabLabel()
   ns.hiddenTabs.rfd = ns.raidInvites == false
   if ns.layoutTabs then ns.layoutTabs() end
   if draw then draw() end
 end
 
 -- For tests and other files.
-ns.events = { create = create, openRaid = openRaid, closeRaid = closeRaid, setStatus = setStatus, scan = scan, liveOf = liveOf,
+ns.events = { rfd = ui, ticks = ticks, create = create, openRaid = openRaid, closeRaid = closeRaid, setStatus = setStatus, scan = scan, liveOf = liveOf,
               exportText = exportText, all = events, upsert = upsert, addPeople = addPeople, send = send, raidList = raidList,
               missingFrom = missingFrom, startInvites = startInvites, inviteNext = inviteNext, invites = invites,
               stopInvites = stopInvites, whoText = whoText, deleteEvent = function(e) deleteEvent(e) end, belongs = belongs,

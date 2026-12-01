@@ -32,7 +32,22 @@ local function store()
   return w
 end
 
+-- Each recruit belongs to the guild they whispered you in (your character's guild then): another character in another
+-- guild doesn't see them. Entries from before 0.9.0 have no guild and show everywhere.
+local function guildNow() return (IsInGuild() and GetGuildInfo("player")) or "" end
+local function here(p) return p.guild == nil or p.guild == guildNow() end
 local function recent() return store().recent end
+local DISCORD = "https://discord.gg/clan-battlehammer"
+local function discordLink()          -- this guild's Discord link as typed for it, else the clan's
+  local w = store()
+  local link = type(w.discords) == "table" and w.discords[guildNow()] or nil
+  return (link and link ~= "") and link or DISCORD
+end
+local function recentHere()
+  local list = {}
+  for _, p in ipairs(recent()) do if type(p) == "table" and here(p) then list[#list + 1] = p end end
+  return list
+end
 
 local focus             -- the recruit being talked to: one of recent()
 
@@ -50,7 +65,7 @@ local function close(p, result)
   if not result then return end
   local h = store().history
   table.insert(h, 1, { name = p.name, race = p.race, first = p.first or p.at, at = ns.now(), result = result, by = UnitName("player") or "",
-                       covered = coveredCount(p), invited = p.invited, note = p.note })
+                       covered = coveredCount(p), invited = p.invited, note = p.note, guild = p.guild })
   while #h > HISTORY do table.remove(h) end
 end
 
@@ -203,12 +218,13 @@ for i, pt in ipairs(POINTS) do
 end
 
 -- The clan's Discord link, put in the chat box to them for the officer to send (or not). Editable, for other guilds.
-local DISCORD = "https://discord.gg/clan-battlehammer"
 local discordLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 discordLabel:SetPoint("TOPLEFT", 166, -166)
 discordLabel:SetText("Discord link")
 local discordBox = textBox(240, -162, 202)
-discordBox:SetScript("OnTextChanged", function(self, typed) if typed then store().discord = ns.trim(self:GetText()) end end)
+discordBox:SetScript("OnTextChanged", function(self, typed)          -- each guild its own link
+  if typed then local w = store(); w.discords = type(w.discords) == "table" and w.discords or {}; w.discords[guildNow()] = ns.trim(self:GetText()) end
+end)
 local toChat = button(104, "Put in chat")
 toChat:SetPoint("LEFT", discordBox, "RIGHT", 6, 0)
 
@@ -232,14 +248,15 @@ local function enable(b, on) if on then b:Enable() else b:Disable() end end
 draw = function()
   prune()
   showGuild:SetChecked(store().showGuild == true)
+  if focus and not here(focus) then focus = nil end
   local members, shown, joined = guildNames(), {}, {}
-  for _, p in ipairs(recent()) do
+  for _, p in ipairs(recentHere()) do
     p.member = inGuild(p, members)
     if p.invited and p.member then joined[#joined + 1] = p end         -- invited, and now in the roster: they joined
   end
   for _, p in ipairs(joined) do close(p, "joined") end
   local hidden = 0
-  for _, p in ipairs(recent()) do
+  for _, p in ipairs(recentHere()) do
     if (store().showGuild or not p.member) and #shown < SHOWN then shown[#shown + 1] = p end
     if p.member then hidden = hidden + 1 end
   end
@@ -269,7 +286,7 @@ draw = function()
     row.check:SetChecked(covered[row.key] == true)
     enable(row.check, focus)
   end
-  setBox(discordBox, store().discord or DISCORD)
+  setBox(discordBox, discordLink())
   setBox(notes, focus and focus.note or "")
   enable(notes, focus)
   enable(reply, focus)
@@ -289,8 +306,7 @@ end)
 -- Like Reply, with the link already typed: the officer still presses Enter, so nothing is sent for them. It goes to the
 -- recruit picked in the list; with nobody picked, to the player you're targeting; with neither, the plain chat box.
 toChat:SetScript("OnClick", function()
-  local link = store().discord
-  if not link or link == "" then link = DISCORD end
+  local link = discordLink()
   local to = focus and focus.name
   if not to and UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player") then
     to = (GetUnitName and GetUnitName("target", true)) or UnitName("target")
@@ -335,11 +351,13 @@ local showWelcome
 local function historyText()
   local lines = {}
   for _, h in ipairs(store().history) do
-    local what = { RESULTS[h.result] or h.result }
-    if h.invited then what[#what + 1] = "invited" end
-    if h.covered and h.covered > 0 then what[#what + 1] = h.covered .. " of " .. #POINTS .. " points covered" end
-    lines[#lines + 1] = date("%Y-%m-%d", h.at) .. "  " .. h.name .. (h.race and (" (" .. h.race .. ")") or "") .. "  " .. table.concat(what, ", ")
-                        .. (h.by ~= "" and ("  · " .. h.by) or "") .. ((h.note or "") ~= "" and ("  · " .. h.note) or "")
+    if here(h) then
+      local what = { RESULTS[h.result] or h.result }
+      if h.invited then what[#what + 1] = "invited" end
+      if h.covered and h.covered > 0 then what[#what + 1] = h.covered .. " of " .. #POINTS .. " points covered" end
+      lines[#lines + 1] = date("%Y-%m-%d", h.at) .. "  " .. h.name .. (h.race and (" (" .. h.race .. ")") or "") .. "  " .. table.concat(what, ", ")
+                          .. (h.by ~= "" and ("  · " .. h.by) or "") .. ((h.note or "") ~= "" and ("  · " .. h.note) or "")
+    end
   end
   return #lines > 0 and table.concat(lines, "\n") or "Nobody yet. Recruits land here when they join, say no, or go quiet for a week."
 end
@@ -357,9 +375,9 @@ local function remember(name, guid, race, raceKey)
   prune()
   local list, p = recent(), nil
   for i = #list, 1, -1 do
-    if list[i].name == name then p = table.remove(list, i) end
+    if list[i].name == name and here(list[i]) then p = table.remove(list, i) end
   end
-  p = p or { name = name, covered = {}, first = ns.now() }
+  p = p or { name = name, covered = {}, first = ns.now(), guild = guildNow() }
   p.guid, p.race, p.raceKey, p.at = guid or p.guid, race or p.race, raceKey or p.raceKey, ns.now()
   table.insert(list, 1, p)
   while #list > KEEP do table.remove(list) end

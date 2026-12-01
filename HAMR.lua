@@ -11,6 +11,7 @@ local GAME = (WOW_PROJECT_ID and WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_
 local GAME_LABEL = GAME == "retail" and "Retail" or "Forever"
 local ADDON_NAME, ns = ...
 ADDON_NAME, ns = ADDON_NAME or "HAMR", ns or {}      -- ns is shared with the addon's other files (Onboarding.lua)
+ns.game = GAME          -- Events.lua: on Forever, invites need a click
 local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 local VERSION = (getMeta and getMeta(ADDON_NAME, "Version")) or "?"          -- from HAMR.toc
 local ICON = "Interface\\AddOns\\" .. ADDON_NAME .. "\\icon"
@@ -82,21 +83,26 @@ local function askForRoster()
   if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() elseif GuildRoster then GuildRoster() end
 end
 
-local pending, rosterChanged
+local pending, rosterChanged = {}, nil          -- pending: what waits for a fresh roster, in order
 local waiter = CreateFrame("Frame")
 waiter:SetScript("OnEvent", function()
   if rosterChanged then rosterChanged() end
-  if pending then local run = pending; pending = nil; run() end
+  local run = pending
+  pending = {}
+  for _, fn in ipairs(run) do fn() end
 end)
 waiter:RegisterEvent("GUILD_ROSTER_UPDATE")
 
 -- Runs fn with a fresh roster. The game only refreshes it every few seconds, so after a short wait we use what we have.
+-- Several can wait at once (a new event's snapshot while Update notes reads the roster): each runs once.
 local function withRoster(fn)
   if not IsInGuild() then say("You're not in a guild.") return end
   showOffline()
-  pending = fn
+  pending[#pending + 1] = fn
   askForRoster()
-  C_Timer.After(2, function() if pending == fn then pending = nil; fn() end end)
+  C_Timer.After(2, function()
+    for i, f in ipairs(pending) do if f == fn then table.remove(pending, i); fn() return end end
+  end)
 end
 
 local function canEditNotes()
@@ -521,6 +527,11 @@ local function senderKey(sender) return lower(firstWord(shortName(sender or ""))
 local function isMyName(sender) return senderKey(sender) == lower(UnitName("player") or "") end
 local toldNewer, lastV = nil, -100
 local drawWho
+-- Overlord (a world PvP addon) talks to the guild under its own prefixes: whoever is heard on them has it. Its
+-- messages aren't read, only who sent them.
+local OVERLORD = { OverlordF = true, OverlordGF = true }
+local overlord = {}          -- first name key -> { name, at }
+ns.overlordSeen = overlord
 local function answerVersion()           -- one answer covers several asks close together
   if GetTime() - lastV < 10 then return end
   lastV = GetTime()
@@ -589,6 +600,12 @@ drawWho = function()
     end
   end
   if #list == 0 then lines[#lines + 1] = GREY .. "Nobody else yet. Answers take a few seconds.|r" end
+  local ol = {}
+  for _, o in pairs(overlord) do ol[#ol + 1] = o.name end
+  table.sort(ol, function(a, b) return lower(a) < lower(b) end)
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = GOLD .. "Overlord|r" .. GREY .. " (heard in guild since you logged in; it has no way to ask, so someone quiet isn't listed): |r"
+                      .. (#ol > 0 and table.concat(ol, ", ") or (GREY .. "nobody yet|r"))
   lines[#lines + 1] = ""
   lines[#lines + 1] = (old > 0 and (ORANGE .. old .. " need the update.|r ") or "")
                       .. GREY .. (1 + #list) .. " with HAMR. Copies older than 0.8.0 can't answer: they show up here once their addon sends"
@@ -609,6 +626,11 @@ whoLink:SetScript("OnClick", showWho)
 local comms = CreateFrame("Frame")
 comms:RegisterEvent("CHAT_MSG_ADDON")
 comms:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
+  if event == "CHAT_MSG_ADDON" and OVERLORD[prefix] and channel == "GUILD" and type(sender) == "string" then
+    overlord[senderKey(sender)] = { name = shortName(sender), at = GetTime() }        -- only who sent: never read
+    if drawWho then drawWho() end
+    return
+  end
   if event ~= "CHAT_MSG_ADDON" or prefix ~= PREFIX or type(message) ~= "string" then return end
   local p = split(message)
   local fromMe = isMyName(sender)
@@ -630,8 +652,11 @@ comms:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
 end)
 
 function ns.startComms()
-  if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
-  elseif RegisterAddonMessagePrefix then RegisterAddonMessagePrefix(PREFIX) end
+  local register = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
+  if register then
+    register(PREFIX)
+    for p in pairs(OVERLORD) do pcall(register, p) end        -- to hear who has Overlord, even without it here
+  end
   for key, r in pairs(applied()) do         -- forget events done more than 60 days ago
     if type(r) ~= "table" or (now() - (r.at or 0)) > 60 * 86400 then applied()[key] = nil end
   end
@@ -676,8 +701,85 @@ cur.tip:SetPoint("RIGHT", cur, "RIGHT", -110, 0)
 cur.tip:SetJustifyH("LEFT")
 cur.next = CreateFrame("Button", nil, cur, "UIPanelButtonTemplate")
 cur.next:SetSize(96, 24)
-cur.next:SetPoint("RIGHT", -8, 0)
+cur.next:SetPoint("BOTTOMRIGHT", -8, 6)
 cur.next:SetText("Next")
+
+-- With Guildy: Find puts the member's name in Guildy's member search, so the officer clicks them there and edits the
+-- note in Blizzard's panel. An experiment (2026-12-01): HAMR only types into Guildy's own box, never into anything of
+-- Blizzard's. If the game then refuses to save a note, /reload and don't use it.
+local function guildyFind(match)          -- the first of Guildy's frames that match says yes to
+  local g = rawget(_G, "GuildyFrame")
+  if type(g) ~= "table" or not g.GetChildren then return nil end
+  local found
+  local function walk(f, depth)
+    if found or depth > 8 then return end
+    for _, c in ipairs({ f:GetChildren() }) do
+      if match(c) then found = c return end
+      walk(c, depth + 1)
+    end
+  end
+  walk(g, 0)
+  return found
+end
+local function guildySearch()          -- its member search: "Search name, zone, note ..."
+  return guildyFind(function(c)
+    if not (c.GetObjectType and c:GetObjectType() == "EditBox") then return false end
+    local hint = rawget(c, "Hint")
+    local text = type(hint) == "table" and hint.GetText and hint:GetText() or ""
+    return text:lower():find("note", 1, true) ~= nil
+  end)
+end
+local function guildyBack()          -- the Back button of a member's page, when one is open
+  return guildyFind(function(c)
+    return c.GetObjectType and c:GetObjectType() == "Button" and c.IsVisible and c:IsVisible()
+           and c.GetText and c:GetText() == "Back"
+  end)
+end
+cur.find = CreateFrame("Button", nil, cur, "UIPanelButtonTemplate")
+cur.find:SetSize(96, 20)
+cur.find:SetPoint("TOPRIGHT", -8, -6)
+cur.find:SetText("Find in Guildy")
+cur.find:SetMotionScriptsWhileDisabled(true)
+cur.find:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_TOP")
+  GameTooltip:AddLine("Find in Guildy")
+  GameTooltip:AddLine(self:IsEnabled() and "Shows this member in Guildy's Members tab (open the guild window first): click them there, then their note."
+                      or "Needs the Guildy addon.", 1, 1, 1, true)
+  GameTooltip:Show()
+end)
+cur.find:SetScript("OnLeave", function() GameTooltip:Hide() end)
+local function guildyLoaded()
+  local loaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+  return rawget(_G, "GuildyFrame") ~= nil or rawget(_G, "GuildyAPI") ~= nil or (loaded and loaded("Guildy")) and true or false
+end
+-- Guildy's Members tab: its bottom tabs are GuildyFrameTab1, 2... (Members by its label, else the second).
+local function guildyMembersTab()
+  for i = 1, 12 do
+    local tab = rawget(_G, "GuildyFrameTab" .. i)
+    if type(tab) == "table" and tab.GetText and tostring(tab:GetText() or ""):find("Members", 1, true) then return tab end
+  end
+  return rawget(_G, "GuildyFrameTab2")
+end
+local function findInGuildy(name)
+  local g = rawget(_G, "GuildyFrame")
+  if not (g and g.IsShown and g:IsShown()) then
+    status:SetText(ORANGE .. "Open the guild window first (J), in Guildy, then press Find again.|r")
+    return
+  end
+  local back = guildyBack()
+  if back then back:Click() end                  -- a member's page is open: back to the list first
+  local box = guildySearch()
+  if not (box and box:IsVisible()) then          -- another of Guildy's tabs is showing: its Members tab first
+    local tab = guildyMembersTab()
+    if tab and tab.Click then tab:Click() end
+  end
+  C_Timer.After(0, function()
+    local b = guildySearch()
+    if not b then status:SetText(ORANGE .. "Couldn't find Guildy's member search: open its Members tab, then press Find again.|r") return end
+    b:SetText(shortName(name))
+    status:SetText("In Guildy: click " .. name .. ", then their note, Ctrl+V, Enter.")
+  end)
+end
 
 local lastNotes, lastSummary, curIndex        -- the checked list stays while you look at another tab
 
@@ -722,6 +824,9 @@ local function drawNotes()
     if cur.box:HasFocus() then cur.box:HighlightText() end
     cur.box:Show()
     cur.next:Show()
+    cur.find:SetScript("OnClick", function() findInGuildy(item.entry.name); focusBox() end)
+    if guildyLoaded() then cur.find:Enable() else cur.find:Disable() end
+    cur.find:Show()
     cur.tip:SetText("Ctrl+C, then in the guild window: their note, Ctrl+V, Enter. Next comes up by itself.")
   else
     cur.name:SetText((done == total) and (total == 0 and "Nothing to change" or "All done") or "Waiting for the roster")
@@ -729,6 +834,7 @@ local function drawNotes()
     cur.box:SetText("")
     cur.box:Hide()
     cur.next:Hide()
+    cur.find:Hide()
     cur.tip:SetText(done == total and "" or "The rest turn green once the game's roster shows them. Go to any row to do it again.")
   end
   if total > 0 then status:SetText(done .. " of " .. total .. " done" .. (done == total and ": every note matches the site." or ".")) end
@@ -920,6 +1026,7 @@ local function readTotals(text)
   if not IsInGuild() then status:SetText(ORANGE .. "You're not in a guild.|r") return end
   db().lastPaste = { text = text, at = now() }        -- survives a /reload halfway down the list
   local eventId, eventTitle = lines[1]:match("event=(%d+)%s*(.-)$")
+  local fromAddon = lines[1]:match("^HAMR%-NOTES%s+%d+%s+%a+%s+addon%s+(.-)$")     -- Add ticks on an addon event
   local ev = eventId and { id = tonumber(eventId), title = (eventTitle ~= "" and eventTitle) or ("event " .. eventId) } or nil
   hint:SetText(steps(2) .. "\nChecking each name against the guild roster. Nothing is saved yet.")
   setBusy("Checking against the guild roster")
@@ -934,7 +1041,10 @@ local function readTotals(text)
     for i = 2, #lines do
       local alt, main = lines[i]:match("^(.-)=alt,(.+)$")
       local name, cta, hw, rank = lines[i]:match("^(.-)=(%d+),(%d+),?(.*)$")
-      if alt then
+      local check, why = lines[i]:match("^(.-)=check,(.+)$")
+      if check then          -- something for the officer to look into: nothing is changed for them
+        items[#items + 1] = { entry = find(check) or { name = check, note = "" }, info = why, state = "info" }
+      elseif alt then
         -- The site counts this character as an alt: its ticks belong on its main's note. Only flag a tick note left here.
         local entry = find(alt)
         local counts = entry and noteCounts(entry.note)
@@ -981,11 +1091,69 @@ local function readTotals(text)
     if changes == 0 and same == 0 and #missing > 0 then
       summary = ORANGE .. "None of these names are in this guild. Is it the export from another guild's site?|r"
     end
+    if fromAddon then summary = GOLD .. "Ticks for " .. fromAddon .. "|r: everyone's note +1, worked out from their note now.\n" .. summary end
     local done = ev and applied()[GAME .. ":" .. ev.id]
     if done then
       summary = GOLD .. ev.title .. " was already done by " .. done.by .. ", " .. ago(done.at) .. ". Running it again is safe.|r\n" .. summary
     end
     showNotes(items, summary)
+  end)
+end
+
+-- Everyone's counts now, from the guild roster: a tick note's numbers, an empty note as 0 (a new member). Alts' notes
+-- (words, no counts) are left out. For Events.lua's base (Add ticks).
+function ns.readNotes(fn)
+  if not IsInGuild() then return end
+  withRoster(function()
+    local rows = {}
+    for _, e in ipairs(rosterEntries()) do
+      local c = noteCounts(e.note)
+      if c or trim(e.note) == "" then rows[#rows + 1] = { name = e.name, cta = c and c.cta or 0, hw = c and c.hw or 0 } end
+    end
+    fn(rows)
+  end)
+end
+
+-- Add ticks (Events.lua, an ended event): everyone on it gets +1 of kind, counted from base (their counts when the
+-- event was made), so every officer gets the same new notes and pressing it again never adds twice. A note already at
+-- base +1 shows as done; one changed some other way since is flagged, not changed. Without a base for someone, it's
+-- their note now +1. The new notes go through Update notes like the site's totals (kept the same way, so a /reload
+-- carries on). A note with no counts (an alt's, most likely) is only flagged. An empty note gets "Main CTA:1".
+function ns.addTicks(names, kind, title, base)
+  lastNotes = nil
+  local label = kind == "hw" and "HW" or "CTA"
+  local asked = open("notes", steps(2) .. "\nWorking out everyone's new note: their count when the event was made, +1 " .. label .. ".")
+  setBusy("Reading the guild roster")
+  withRoster(function()
+    if asked ~= view then return end
+    setBusy(nil)
+    local find = rosterIndex(rosterEntries())
+    local out, seen = { "HAMR-NOTES " .. now() .. " " .. GAME .. " addon " .. (title or "event") }, {}
+    for _, n in ipairs(names) do
+      local e = find(n)
+      if not e then
+        out[#out + 1] = n .. "=0,0"             -- listed with the names not in the guild
+      elseif not seen[e.name] then
+        seen[e.name] = true
+        local c = noteCounts(e.note)
+        local b = type(base) == "table" and base[e.name] or nil
+        if not c and trim(e.note) ~= "" then
+          out[#out + 1] = e.name .. "=check,Was there, but the note has no CTA/HW count: an alt? Add the tick to their main's note by hand."
+        else
+          c = c or { cta = 0, hw = 0 }
+          if b and c[kind] == b[kind] + 1 then
+            out[#out + 1] = e.name .. "=" .. c.cta .. "," .. c.hw          -- done already
+          elseif b and c[kind] ~= b[kind] then
+            out[#out + 1] = e.name .. "=check," .. label .. " was " .. b[kind] .. " when the event was made and is " .. c[kind]
+                            .. " now: someone changed it. Check it by hand."
+          else
+            c[kind] = c[kind] + 1
+            out[#out + 1] = e.name .. "=" .. c.cta .. "," .. c.hw
+          end
+        end
+      end
+    end
+    readTotals(table.concat(out, "\n"))
   end)
 end
 
@@ -1093,14 +1261,20 @@ end
 -- A HAMR tab on the side of the game's guild window, for Update notes. It's our own button that only sits beside it:
 -- nothing of the guild window is changed or called, so the game still lets that window save notes.
 
-local docked = {}
-local function dockTab(parentName)
-  local parent = _G[parentName]
-  if docked[parentName] or type(parent) ~= "table" or not parent.CreateTexture then return end
-  docked[parentName] = true
+local docked = {}          -- parent name -> our tab on it
+local function openFromTab()
+  if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or "events") end
+end
+local function tabTip(self)
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine("HAMR Tools")
+  GameTooltip:AddLine("Open or close HAMR", 1, 1, 1)
+  GameTooltip:AddLine("Drag the HAMR window beside this one; it stays where you put it.", 0.7, 0.7, 0.7, true)
+  GameTooltip:Show()
+end
+local function squareTab(parent)
   local b = CreateFrame("Button", nil, parent)
   b:SetSize(36, 36)
-  b:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", 0, 48)
   local edge = b:CreateTexture(nil, "BACKGROUND", nil, -8)
   edge:SetPoint("TOPLEFT", -1, 1)
   edge:SetPoint("BOTTOMRIGHT", 1, -1)
@@ -1115,17 +1289,50 @@ local function dockTab(parentName)
   local glow = b:CreateTexture(nil, "HIGHLIGHT")
   glow:SetAllPoints()
   glow:SetColorTexture(1, 0.82, 0, 0.2)
-  b:SetScript("OnClick", function()
-    if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or "events") end
-  end)
-  b:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:AddLine("HAMR Tools")
-    GameTooltip:AddLine("Open or close HAMR", 1, 1, 1)
-    GameTooltip:AddLine("Drag the HAMR window beside this one; it stays where you put it.", 0.7, 0.7, 0.7, true)
-    GameTooltip:Show()
-  end)
+  b:SetScript("OnClick", openFromTab)
+  b:SetScript("OnEnter", tabTip)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
+
+-- Guildy (another addon) lays its own window over the game's guild window and fades the game's out, our tab with
+-- it. Then HAMR's tab sits under Guildy's side tabs instead, in their look, and the faded one is hidden. Only our own
+-- button on Guildy's frame: nothing of Guildy's or the game's is called or changed.
+local guildyTab
+local function dockGuildy()
+  local g = rawget(_G, "GuildyFrame")
+  if guildyTab or type(g) ~= "table" or not g.CreateTexture then return end
+  local ok, b = pcall(CreateFrame, "Frame", nil, g, "LargeSideTabButtonTemplate")
+  if ok and b and type(b.Icon) == "table" and b.SetCustomOnMouseUpHandler then
+    b.Icon:SetTexture(ICON)
+    if b.SetFillToInterior then b:SetFillToInterior(true) end
+    b:SetCustomOnMouseUpHandler(function(_, button, upInside) if button == "LeftButton" and upInside ~= false then openFromTab() end end)
+    b:HookScript("OnEnter", tabTip)
+    b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  else
+    b = squareTab(g)
+  end
+  local above = rawget(g, "CommunitiesTab") or rawget(g, "GuildTab")
+  if type(above) == "table" and above.GetBottom then b:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -8)
+  else b:SetPoint("TOPLEFT", g, "TOPRIGHT", 0, -170) end
+  local function fadedTabs(shown) for _, t in pairs(docked) do if shown then t:Show() else t:Hide() end end end
+  b:SetScript("OnShow", function() fadedTabs(false) end)
+  b:SetScript("OnHide", function() fadedTabs(true) end)
+  fadedTabs(not g:IsShown())
+  guildyTab = b
+end
+ns.dockGuildy = dockGuildy
+
+local function dockTab(parentName)
+  local parent = _G[parentName]
+  if docked[parentName] or type(parent) ~= "table" or not parent.CreateTexture then return end
+  local b = squareTab(parent)
+  b:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", 0, 48)
+  b:SetScript("OnShow", function()           -- the guild window opened: Guildy builds its window when first shown
+    C_Timer.After(0, dockGuildy)
+    C_Timer.After(1, dockGuildy)
+  end)
+  docked[parentName] = b
 end
 local docker = CreateFrame("Frame")
 docker:RegisterEvent("PLAYER_LOGIN")
@@ -1133,6 +1340,7 @@ docker:RegisterEvent("ADDON_LOADED")        -- the guild window loads when first
 docker:SetScript("OnEvent", function()
   dockTab("GuildFrame")
   dockTab("CommunitiesFrame")
+  dockGuildy()
 end)
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1221,6 +1429,7 @@ local function applyOptions()
   ns.outsiders = o.outsiders == true
   ns.autoAssist = o.autoAssist ~= false
   ns.untickFull = o.untickFull ~= false
+  ns.autoRaid = o.autoRaid ~= false          -- a party you lead becomes a raid by itself (the RFD tab's tick)
   local cap = math.floor(tonumber(o.raidCap) or 40)
   ns.raidCap = (cap >= 2 and cap <= 40) and cap or 40
   ns.assistRank = (type(o.assistRank) == "string" and trim(o.assistRank) ~= "") and trim(o.assistRank):sub(1, 30) or "Herald"
@@ -1244,8 +1453,16 @@ local optSub = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightS
 optSub:SetPoint("TOPLEFT", optTitle, "BOTTOMLEFT", 0, -6)
 optSub:SetWidth(580)
 optSub:SetJustifyH("LEFT")
-optSub:SetText("Open HAMR with the HAMR tab on the right of the game's guild window, or type /hamr. It opens on Events. "
+optSub:SetText("Open HAMR with its tab beside the guild window (or Guildy's), or type /hamr. "
                .. "These settings are yours alone: nothing here changes anything for other officers.")
+local function optHead(y, text)
+  local t = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  t:SetPoint("TOPLEFT", 16, y)
+  t:SetText(text)
+end
+optHead(-62, "The window")
+optHead(-288, "Raids (the RFD tab)")
+optHead(-538, "Notes")
 
 local function optSlider(y, label, low, high, step, get, set, shown)
   local s = CreateFrame("Slider", nil, optionsPanel)
@@ -1294,27 +1511,27 @@ local function optCheck(y, label, get, set)
 end
 
 local function percent(v) return math.floor(v * 100 + 0.5) .. "%" end
-optSlider(-90, "Window background", 0.2, 1, 0.05, function() return options().opacity end, function(v) options().opacity = v end, percent)
+optSlider(-100, "Window background", 0.2, 1, 0.05, function() return options().opacity end, function(v) options().opacity = v end, percent)
 optSlider(-150, "Window size", 0.7, 1.4, 0.05, function() return options().scale end, function(v) options().scale = v end, percent)
-optCheck(-190, "Show the button by the minimap", function() return not settings().hide end, function(on) settings().hide = not on end)
-optCheck(-220, "Lock the window in place", function() return options().locked == true end, function(on) options().locked = on end)
-optCheck(-250, "Open on the tab I used last, even after logging out", function() return options().keepTab == true end, function(on) options().keepTab = on end)
-optCheck(-280, "Show the Raid list tab", function() return options().raidTab == true end, function(on) options().raidTab = on end)
-optCheck(-310, "Raid invites on the Events tab (Rebuild, Invite missing); off leaves it to another addon",
+optCheck(-178, "Show the button by the minimap", function() return not settings().hide end, function(on) settings().hide = not on end)
+optCheck(-204, "Lock the window in place", function() return options().locked == true end, function(on) options().locked = on end)
+optCheck(-230, "Open on the tab I used last, even after logging out", function() return options().keepTab == true end, function(on) options().keepTab = on end)
+optCheck(-256, "Show the Raid list tab (your raid as text, to paste on the site)", function() return options().raidTab == true end, function(on) options().raidTab = on end)
+optCheck(-308, "Invites by HAMR (Invite, Re-invite, Disband). Untick if another addon does your invites",
          function() return options().raidInvites ~= false end, function(on) options().raidInvites = on end)
-optCheck(-338, "Invite whoever whispers the keyword, while you track an event that has it ticked",
+optCheck(-334, "Take asks: guildies who whisper you the keyword (while Take asks is ticked)",
          function() return options().whisperInvites ~= false end, function(on) options().whisperInvites = on end)
-optCheck(-366, "Also when they say the keyword in guild chat",
+optCheck(-360, "... and guildies who say it in guild chat",
          function() return options().guildChat ~= false end, function(on) options().guildChat = on end)
-optCheck(-394, "Also whispers from outside the guild (for testing)",
+optCheck(-386, "... and whispers from outside the guild (only for testing)",
          function() return options().outsiders == true end, function(on) options().outsiders = on end)
 
 -- Raid assist by rank: the rank's name, as this guild calls it (Herald by default); that rank and every one above it.
-optCheck(-422, "Raid assist for this guild rank and above, in raids you lead:",
+optCheck(-438, "Raid assist for this rank and above, in raids you lead:",
          function() return options().autoAssist ~= false end, function(on) options().autoAssist = on end)
 local rankBox = CreateFrame("EditBox", nil, optionsPanel)
 rankBox:SetSize(110, 22)
-rankBox:SetPoint("TOPLEFT", 470, -423)
+rankBox:SetPoint("TOPLEFT", 400, -439)
 rankBox:SetAutoFocus(false)
 rankBox:SetMaxLetters(30)
 rankBox:SetFontObject(ChatFontNormal)
@@ -1333,9 +1550,9 @@ rankBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= ns.assi
 rankBox:SetScript("OnEscapePressed", function(self) self:SetText(ns.assistRank or "Herald"); self:ClearFocus() end)
 refreshers[#refreshers + 1] = function() rankBox:SetText(ns.assistRank or "Herald") end
 
--- The keyword: the tick beside each event, events named with it start ticked, and the whisper that asks for an invite.
+-- The keyword: the tick beside each event (off until the officer ticks it), and the word that asks for an invite.
 local keyLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-keyLabel:SetPoint("TOPLEFT", 20, -462)
+keyLabel:SetPoint("TOPLEFT", 20, -474)
 keyLabel:SetText("Keyword")
 local keyBox = CreateFrame("EditBox", nil, optionsPanel)
 keyBox:SetSize(110, 22)
@@ -1351,7 +1568,7 @@ local keyNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSm
 keyNote:SetPoint("TOPLEFT", keyLabel, "BOTTOMLEFT", 0, -10)
 keyNote:SetWidth(560)
 keyNote:SetJustifyH("LEFT")
-keyNote:SetText("Keyword: the tick's name beside each event, and the word people ask with (blank is RFD). Raid full at: 2 to 40, e.g. 39 to keep a place for moving people between layers. Enter keeps either.")
+keyNote:SetText("Keyword: the word people say to ask for an invite (blank is RFD). Raid size: 2 to 40; 39 keeps a place for someone moving layers. Press Enter to keep a change.")
 local function saveKeyword(self)
   options().keyword = self:GetText()
   applyOptions()
@@ -1365,8 +1582,8 @@ refreshers[#refreshers + 1] = function() keyBox:SetText(ns.keyword or "RFD") end
 
 -- Raid size: when your raid counts as full (39 leaves a place for an officer hopping in to change layers).
 local capLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-capLabel:SetPoint("TOPLEFT", 300, -462)
-capLabel:SetText("My raid is full at")
+capLabel:SetPoint("TOPLEFT", 260, -474)
+capLabel:SetText("Raid size")
 local capBox = CreateFrame("EditBox", nil, optionsPanel)
 capBox:SetSize(44, 22)
 capBox:SetPoint("LEFT", capLabel, "RIGHT", 10, 0)
@@ -1388,12 +1605,12 @@ capBox:SetScript("OnEnterPressed", saveCap)
 capBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= tostring(ns.raidCap) then saveCap(self) end end)
 capBox:SetScript("OnEscapePressed", function(self) self:SetText(tostring(ns.raidCap or 40)); self:ClearFocus() end)
 refreshers[#refreshers + 1] = function() capBox:SetText(tostring(ns.raidCap or 40)) end
-optCheck(-520, "Untick the keyword when my raid is full, so asks go to the next raid",
+optCheck(-412, "Untick Take asks when my raid is full, so the next officer takes over",
          function() return options().untickFull ~= false end, function(on) options().untickFull = on end)
 
 -- Promotion rules for "Up for promotion" on Update notes: "Rank>Next rank:CTA", comma between rules.
 local promoLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-promoLabel:SetPoint("TOPLEFT", 20, -562)
+promoLabel:SetPoint("TOPLEFT", 20, -564)
 promoLabel:SetText("Promotions")
 local promoBox = CreateFrame("EditBox", nil, optionsPanel)
 promoBox:SetSize(330, 22)
@@ -1409,7 +1626,7 @@ local promoNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisable
 promoNote:SetPoint("TOPLEFT", promoLabel, "BOTTOMLEFT", 0, -10)
 promoNote:SetWidth(560)
 promoNote:SetJustifyH("LEFT")
-promoNote:SetText("Who Update notes lists as up for promotion: rank>next rank:CTA needed, a comma between. Blank puts back " .. ns.DEFAULT_PROMOS .. ".")
+promoNote:SetText("Who Update notes lists as up for promotion. Write Rank>Next rank:CTA needed, a comma between rules. Blank puts back " .. ns.DEFAULT_PROMOS .. ".")
 local function promoShown() local o = options() return type(o.promos) == "string" and o.promos or ns.DEFAULT_PROMOS end
 local function savePromos(self)
   local text = trim(self:GetText())
@@ -1518,17 +1735,17 @@ SlashCmdList.HAMR = function(msg)
     for _, r in ipairs(list) do say(r.title .. ": done by " .. r.by .. ", " .. ago(r.at)) end
   elseif command == "" then toggleWindow()
   else
-    say("/hamr - open or close the window (or click the hammers by the minimap)")
-    say("/hamr events - the guild's events: start one, track your raid, rebuild a raid, copy the list for the site")
-    say("/hamr raid - copy who's in your raid or party, for an event's list")
-    say("/hamr roster - copy everyone's tick notes, to check against the site")
-    say("/hamr notes - paste the site's totals, then copy each new note into the guild window (also its HAMR tab)")
+    say("/hamr - open or close the window")
+    say("/hamr events - events: create one, track your raid, add its ticks once it's ended")
+    say("/hamr notes - paste each new note into the guild window, one after another")
+    say("/hamr roster - every tick note as text, for the site's Compare with the game")
+    say("/hamr raid - your group as text, for an event's list on the site")
     say("/hamr welcome - the Onboarding tab, for talking with a recruit")
-    say("/hamr done - which events' notes have been updated, and by whom")
-    say("/hamr minimap - hide or show the minimap button")
-    say("/hamr options - window opacity, size and more (also under Options > AddOns > HAMR)")
     say("/hamr who - everyone online with HAMR, and their version")
+    say("/hamr done - which events' notes have been updated, and by whom")
     say("/hamr errors - the game's last red error messages, and whether HAMR did something just before")
+    say("/hamr minimap - hide or show the minimap button")
+    say("/hamr options - HAMR's options (also under Options > AddOns > HAMR)")
     say("/hamr testcap 4 - for a practice run: raids count as full at 4 until you /reload (/hamr testcap off)")
   end
 end
@@ -1537,6 +1754,7 @@ end
 ns.frame, ns.open, ns.status, ns.hint, ns.action, ns.second = frame, open, status, hint, action, second
 ns.showText = showText
 ns.applyOptions = applyOptions
+function ns.setOption(key, value) options()[key] = value; applyOptions(); refreshOptions() end
 ns.VERSION, ns.newer = VERSION, newer
 ns.sendAddon = sendAddon
 ns.say, ns.db, ns.now, ns.trim, ns.lower, ns.shortName = say, db, now, trim, lower, shortName
