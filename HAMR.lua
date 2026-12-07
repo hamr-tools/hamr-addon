@@ -1484,9 +1484,17 @@ function ns.setAssistTick(rank, on)
   o.assistRanks[guild] = set
 end
 
-local optionsPanel = CreateFrame("Frame")
-optionsPanel:Hide()          -- so the options window's first show of it counts as a show, and fills in the values
-optionsPanel.name = "HAMR"
+-- The page the options window shows scrolls: its controls (on optionsPanel) run taller than the window.
+local optionsPage = CreateFrame("Frame")
+optionsPage:Hide()          -- so the options window's first show of it counts as a show, and fills in the values
+optionsPage.name = "HAMR"
+local optionsScroll = CreateFrame("ScrollFrame", "HAMROptionsScroll", optionsPage, "UIPanelScrollFrameTemplate")
+optionsScroll:SetPoint("TOPLEFT", 0, -4)
+optionsScroll:SetPoint("BOTTOMRIGHT", -28, 4)
+local optionsPanel = CreateFrame("Frame", nil, optionsScroll)
+optionsPanel:SetSize(600, 690)          -- down to the Promotions note, with a margin
+optionsScroll:SetScrollChild(optionsPanel)
+optionsScroll:SetScript("OnSizeChanged", function(self, w) if w and w > 0 then optionsPanel:SetWidth(w) end end)
 local refreshers = {}
 
 local optTitle = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -1717,15 +1725,15 @@ local function refreshOptions()
     if not ok and not refreshFailed then refreshFailed = true; say("Options couldn't show a setting: " .. tostring(err)) end
   end
 end
-optionsPanel:SetScript("OnShow", refreshOptions)
+optionsPage:SetScript("OnShow", refreshOptions)
 
 local optionsCategory
 local function registerOptions()
   if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
-    optionsCategory = Settings.RegisterCanvasLayoutCategory(optionsPanel, "HAMR")
+    optionsCategory = Settings.RegisterCanvasLayoutCategory(optionsPage, "HAMR")
     Settings.RegisterAddOnCategory(optionsCategory)
   elseif InterfaceOptions_AddCategory then           -- clients from before the new settings window
-    InterfaceOptions_AddCategory(optionsPanel)
+    InterfaceOptions_AddCategory(optionsPage)
   end
 end
 
@@ -1734,8 +1742,8 @@ function ns.openOptions()
     local id = optionsCategory.GetID and optionsCategory:GetID() or optionsCategory.ID
     pcall(Settings.OpenToCategory, id)
   elseif InterfaceOptionsFrame_OpenToCategory then
-    InterfaceOptionsFrame_OpenToCategory(optionsPanel)
-    InterfaceOptionsFrame_OpenToCategory(optionsPanel)        -- the old window needs asking twice the first time
+    InterfaceOptionsFrame_OpenToCategory(optionsPage)
+    InterfaceOptionsFrame_OpenToCategory(optionsPage)        -- the old window needs asking twice the first time
   end
 end
 
