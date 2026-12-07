@@ -80,14 +80,23 @@ local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n 
 local function firstWord(s) s = tostring(s or "") return s:match("^(%S+)") or s end
 local function nameKey(n) return ns.lower(firstWord(n)) end
 local inviteName          -- below, once fullName is there
-local function isMe(n) return nameKey(n) == nameKey(me()) end
+-- First names aren't unique on Forever: CBH's roster (2026-12-02) had 15 pairs, a General and a Beardling among them
+-- ("Drogar Firetips", "Drogar Skybreaker"). who.full is my whole name, from the roster's GUIDs; who.same is every
+-- member by first name, so a shared one can still be told apart.
+local who = { full = nil, same = {} }
+local function isMe(n)
+  n = tostring(n or "")
+  if who.full and n:find(" ", 1, true) then return ns.lower(n) == ns.lower(who.full) end
+  return nameKey(n) == nameKey(me())
+end
 
 local ranks, online, byKey, rankIdx, ranksAt = {}, {}, {}, {}, -100
 local function readRoster()
   if GetTime() - ranksAt <= 30 then return end
-  ranks, online, byKey, rankIdx, ranksAt = {}, {}, {}, {}, GetTime()
+  ranks, online, byKey, rankIdx, ranksAt, who.same = {}, {}, {}, {}, GetTime(), {}
+  local myGuid = UnitGUID and UnitGUID("player")
   for i = 1, (GetNumGuildMembers() or 0) do
-    local n, r, ri, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
+    local n, r, ri, _, _, _, _, _, isOnline, _, class, _, _, _, _, _, guid = GetGuildRosterInfo(i)
     if n and r then
       local on = isOnline and true or false
       for _, k in ipairs({ ns.lower(n), ns.lower(ns.shortName(n)), nameKey(n), nameKey(ns.shortName(n)) }) do
@@ -96,6 +105,9 @@ local function readRoster()
       rankIdx[ns.lower(ns.shortName(n))] = tonumber(ri)
       local k = nameKey(ns.shortName(n))
       byKey[k] = (byKey[k] == nil) and ns.shortName(n) or false      -- false: two members share that first name
+      who.same[k] = who.same[k] or {}
+      table.insert(who.same[k], { name = ns.shortName(n), on = on, class = class })
+      if guid and myGuid and guid == myGuid then who.full = ns.shortName(n) end
     end
   end
 end
@@ -118,11 +130,22 @@ local function rankIndexOf(name)
   local only = byKey[nameKey(full)]
   return only and rankIdx[ns.lower(only)] or nil
 end
--- The guild roster's full name for "Uthark", when only one member is called that.
-local function fullName(name)
+-- The guild roster's full name for "Uthark". When two members share it: the one online (not me), of the asker's
+-- class when a whisper's GUID tells us; still two, the first name stays (the invite watch says it didn't arrive).
+local function fullName(name, guid)
   if tostring(name):find(" ", 1, true) then return name end
   readRoster()
-  return byKey[nameKey(name)] or name
+  local k = nameKey(name)
+  if byKey[k] ~= false then return byKey[k] or name end
+  local class = guid and GetPlayerInfoByGUID and select(2, GetPlayerInfoByGUID(guid))
+  local pick
+  for _, m in ipairs(who.same[k] or {}) do
+    if m.on and m.name ~= who.full and (not class or m.class == class) then
+      if pick then return name end
+      pick = m.name
+    end
+  end
+  return pick or name
 end
 -- The name an invite goes to: the whole name the guild roster has. On WoW Forever a character is "First Surname"
 -- and an invite to just "First" never arrives (Overlord invites with the whole name; HAMR used the first name until
@@ -533,16 +556,16 @@ local function convertToRaid()
   end
 end
 
--- Raid assist by guild rank: while you lead a raid you track for an event, guildies of the options' rank (Herald by
--- default) and above get raid assist as they join, one every half second. Nothing happens when this guild has no rank
--- by that name, and it stops for the session if the game blocks it.
+-- Raid assist by guild rank: while you lead a raid you track for an event, guildies of the ranks ticked in the options
+-- (HAMR.lua: per guild, by name; never ticked, Herald and above) get raid assist as they join, one every half second.
+-- Nothing happens with no rank ticked, and it stops for the session if the game blocks it.
 local promoted, promoteBlocked, promoteSoon = {}, false, false
-local function assistRank()
-  local want = ns.lower(ns.trim(ns.assistRank or ""))
-  if want == "" or not (GuildControlGetNumRanks and GuildControlGetRankName) then return nil end
-  for i = 1, (GuildControlGetNumRanks() or 0) do
-    if ns.lower(ns.trim(GuildControlGetRankName(i) or "")) == want then return i - 1 end
+local function assistSet()          -- rank index (0: the guild master) -> true
+  local ticked, set, any = ns.assistTicks and ns.assistTicks() or {}, {}, false
+  for i, r in ipairs(ns.guildRanks and ns.guildRanks() or {}) do
+    if ticked[ns.lower(r)] then set[i - 1], any = true, true end
   end
+  return any and set or nil
 end
 local function promoteAssists()
   local promote = PromoteToAssistant
@@ -550,14 +573,14 @@ local function promoteAssists()
   if not (IsInRaid() and UnitIsGroupLeader("player")) then return end
   local e = tiedId() and events()[tiedId()]
   if not (e and e.status == "open" and belongs(e)) then return end
-  local top = assistRank()
-  if not top then return end
+  local wanted = assistSet()
+  if not wanted then return end
   for i = 1, GetNumGroupMembers() do
     local name, rank = GetRaidRosterInfo(i)
     local k = name and nameKey(name)
     if name and (rank or 0) == 0 and not isMe(name) and GetTime() - (promoted[k] or -100) > 15 then
       local idx = rankIndexOf(name)
-      if idx and idx <= top then
+      if idx and wanted[idx] then
         promoted[k] = GetTime()
         acted("raid assist for " .. name)
         pcall(promote, "raid" .. i)
@@ -1353,12 +1376,15 @@ local function handOver(e, name)
 end
 
 local asked, lastWhy = {}, -100
-local function heard(text, sender, where)
+local function heard(text, sender, where, guid)
   if ns.whisperInvites == false or not sender or sender == "" then return end
   local said = ns.lower((tostring(text or ""):gsub("[^%w]", "")))
   if said ~= ns.lower(keyword()) then return end
   local inGuild = rankOf(sender) ~= nil
-  local name = inGuild and fullName(ns.shortName(sender)) or sender
+  local name = inGuild and fullName(ns.shortName(sender), guid) or sender
+  local myGuid = UnitGUID and UnitGUID("player")
+  local mine          -- by GUID when the game gives one: someone sharing my first name isn't me
+  if guid and myGuid then mine = guid == myGuid else mine = isMe(ns.shortName(name)) end
   local function why(reason)
     if where == "guild chat" then
       if GetTime() - lastWhy < 60 then return end
@@ -1370,13 +1396,13 @@ local function heard(text, sender, where)
     noteAsk(name, where, outcome or reason)
     why(reason)
   end
-  if isMe(ns.shortName(name)) then why("that's you") return end
+  if mine then why("that's you") return end
   local e = tiedId() and events()[tiedId()]
   local tracking = e and e.status == "open" and belongs(e)
   if where == "guild chat" and not (tracking and rfdOn(e)) then
     -- Not filling: guild chat is none of our business. But an officer tracking the event keeps a quiet note of who
     -- asked while no raid had room, in case they start filling.
-    if tracking and inGuild and ns.raidInvites ~= false and not isMe(ns.shortName(name)) and not onDuty(e) then addWaiting(e, name, where) end
+    if tracking and inGuild and ns.raidInvites ~= false and not mine and not onDuty(e) then addWaiting(e, name, where) end
     return
   end
   if not (e and e.status == "open" and belongs(e)) then why("you aren't tracking an event: Track my raid on one first") return end
@@ -1431,11 +1457,11 @@ end
 local listenAsk = CreateFrame("Frame")
 listenAsk:RegisterEvent("CHAT_MSG_WHISPER")
 listenAsk:RegisterEvent("CHAT_MSG_GUILD")
-listenAsk:SetScript("OnEvent", function(_, event, text, sender)
+listenAsk:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, _, _, _, _, _, guid)
   if event == "CHAT_MSG_GUILD" then
-    if ns.guildChatInvites ~= false then heard(text, sender, "guild chat") end
+    if ns.guildChatInvites ~= false then heard(text, sender, "guild chat", guid) end
   else
-    heard(text, sender, "whisper")
+    heard(text, sender, "whisper", guid)
   end
 end)
 

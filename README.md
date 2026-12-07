@@ -130,8 +130,9 @@ heard using Overlord. Someone on an older version is marked: everyone filling ra
 - **The window**: background, size, minimap button, lock in place, open on the last tab, show the Raid list tab,
   put the window back in the middle.
 - **Raids**: invites by HAMR (untick if another addon does them); take asks from whispers, guild chat, and (for
-  testing) whispers from outside the guild; untick Take asks when your raid is full; raid assist for a rank and above
-  (Herald unless changed) in raids you lead; the keyword (RFD); raid size (40).
+  testing) whispers from outside the guild; untick Take asks when your raid is full; raid assist in raids you lead
+  for the ranks you tick (your guild's ranks, read from the game; Herald and up until you tick); the keyword (RFD);
+  raid size (40).
 - **Notes**: the promotion rules, written `Rank>Next rank:CTA`, a comma between (blank puts the clan's back).
 
 ## Commands

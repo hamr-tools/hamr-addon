@@ -37,6 +37,16 @@ local function noteCounts(note)
   return found and counts or nil
 end
 
+-- CBH writes an alt's note "Alt Skargrim CTA: HW:" (or "Alt of Mundo ..."): counts, but the ticks belong on the main's.
+-- Returns the main's name when the note gives one, else true; nil for anything else.
+local function altOf(note)
+  local t = trim(note or "")
+  if lower(t:match("^(%a+)") or "") ~= "alt" then return nil end
+  local main = t:match("^%a+%s+[Oo][Ff]%s+([^%s%d:]+)") or t:match("^%a+%s+([^%s%d:]+)")
+  if main and (lower(main) == "cta" or lower(main) == "hw") then main = nil end
+  return main or true
+end
+
 -- Changes only the numbers, so "Main" and anything else the officers wrote stays as it was.
 local function withCounts(note, counts)
   if not noteCounts(note) then
@@ -970,7 +980,7 @@ local function promotions(entries, want)
   local rules, out = promoRules(), {}
   for _, e in ipairs(entries) do
     local counts = noteCounts(e.note)          -- tick notes only: alts' notes don't count
-    if counts then
+    if counts and not altOf(e.note) then
       local cta = (want and want[e.name]) or counts.cta
       for _, r in ipairs(rules) do
         if lower(trim(e.rank)) == lower(r.from) and cta >= r.need then
@@ -1108,7 +1118,7 @@ function ns.readNotes(fn)
     local rows = {}
     for _, e in ipairs(rosterEntries()) do
       local c = noteCounts(e.note)
-      if c or trim(e.note) == "" then rows[#rows + 1] = { name = e.name, cta = c and c.cta or 0, hw = c and c.hw or 0 } end
+      if (c or trim(e.note) == "") and not altOf(e.note) then rows[#rows + 1] = { name = e.name, cta = c and c.cta or 0, hw = c and c.hw or 0 } end
     end
     fn(rows)
   end)
@@ -1118,7 +1128,7 @@ end
 -- event was made), so every officer gets the same new notes and pressing it again never adds twice. A note already at
 -- base +1 shows as done; one changed some other way since is flagged, not changed. Without a base for someone, it's
 -- their note now +1. The new notes go through Update notes like the site's totals (kept the same way, so a /reload
--- carries on). A note with no counts (an alt's, most likely) is only flagged. An empty note gets "Main CTA:1".
+-- carries on). An alt's note ("Alt Skargrim CTA: HW:") or one with no counts is only flagged. An empty note gets "Main CTA:1".
 function ns.addTicks(names, kind, title, base)
   lastNotes = nil
   local label = kind == "hw" and "HW" or "CTA"
@@ -1137,7 +1147,11 @@ function ns.addTicks(names, kind, title, base)
         seen[e.name] = true
         local c = noteCounts(e.note)
         local b = type(base) == "table" and base[e.name] or nil
-        if not c and trim(e.note) ~= "" then
+        local alt = altOf(e.note)
+        if alt then
+          out[#out + 1] = e.name .. "=check,Was there on an alt" .. (alt ~= true and (" (" .. alt .. "'s, says the note)") or "")
+                          .. ". Add the tick to their main's note by hand."
+        elseif not c and trim(e.note) ~= "" then
           out[#out + 1] = e.name .. "=check,Was there, but the note has no CTA/HW count: an alt? Add the tick to their main's note by hand."
         else
           c = c or { cta = 0, hw = 0 }
@@ -1441,6 +1455,35 @@ local function applyOptions()
   if settings().hide then mini:Hide() else mini:Show() end
 end
 
+-- Raid assist by rank: the ranks ticked in the options, per guild, by name (a renamed rank loses its tick, so nobody
+-- new gets assist by accident). A guild never ticked keeps the old setting: one rank and every rank above it (Herald).
+function ns.guildRanks()          -- this guild's rank names, the guild master's first
+  local list = {}
+  if not (IsInGuild() and GuildControlGetNumRanks and GuildControlGetRankName) then return list end
+  for i = 1, math.min(GuildControlGetNumRanks() or 0, 10) do list[#list + 1] = trim(GuildControlGetRankName(i) or "") end
+  return list
+end
+function ns.assistTicks()          -- lowercased rank name -> true, for this guild
+  local o, guild = options(), GetGuildInfo and GetGuildInfo("player")
+  local saved = type(o.assistRanks) == "table" and guild and o.assistRanks[guild]
+  if type(saved) == "table" then return saved end
+  local set, want = {}, lower(ns.assistRank or "Herald")
+  for _, r in ipairs(ns.guildRanks()) do
+    set[lower(r)] = true
+    if lower(r) == want then return set end
+  end
+  return {}          -- that rank isn't in this guild: nobody
+end
+function ns.setAssistTick(rank, on)
+  local o, guild = options(), GetGuildInfo and GetGuildInfo("player")
+  if not guild or not rank or rank == "" then return end
+  local set = {}
+  for k, v in pairs(ns.assistTicks()) do set[k] = v end
+  set[lower(rank)] = on and true or nil
+  if type(o.assistRanks) ~= "table" then o.assistRanks = {} end
+  o.assistRanks[guild] = set
+end
+
 local optionsPanel = CreateFrame("Frame")
 optionsPanel:Hide()          -- so the options window's first show of it counts as a show, and fills in the values
 optionsPanel.name = "HAMR"
@@ -1462,7 +1505,7 @@ local function optHead(y, text)
 end
 optHead(-62, "The window")
 optHead(-288, "Raids (the RFD tab)")
-optHead(-538, "Notes")
+optHead(-576, "Notes")
 
 local function optSlider(y, label, low, high, step, get, set, shown)
   local s = CreateFrame("Slider", nil, optionsPanel)
@@ -1526,33 +1569,51 @@ optCheck(-360, "... and guildies who say it in guild chat",
 optCheck(-386, "... and whispers from outside the guild (only for testing)",
          function() return options().outsiders == true end, function(on) options().outsiders = on end)
 
--- Raid assist by rank: the rank's name, as this guild calls it (Herald by default); that rank and every one above it.
-optCheck(-438, "Raid assist for this rank and above, in raids you lead:",
+-- Raid assist: this guild's ranks, read from the game, each a tick (two rows of five: the game allows ten ranks).
+optCheck(-438, "Raid assist in raids you lead, for the ranks ticked here:",
          function() return options().autoAssist ~= false end, function(on) options().autoAssist = on end)
-local rankBox = CreateFrame("EditBox", nil, optionsPanel)
-rankBox:SetSize(110, 22)
-rankBox:SetPoint("TOPLEFT", 400, -439)
-rankBox:SetAutoFocus(false)
-rankBox:SetMaxLetters(30)
-rankBox:SetFontObject(ChatFontNormal)
-if rankBox.SetTextInsets then rankBox:SetTextInsets(6, 6, 0, 0) end
-local rankBack = rankBox:CreateTexture(nil, "BACKGROUND")
-rankBack:SetAllPoints()
-rankBack:SetColorTexture(0, 0, 0, 0.5)
-local function saveRank(self)
-  options().assistRank = self:GetText()
-  applyOptions()
-  self:SetText(ns.assistRank)
-  self:ClearFocus()
+local rankTicks = {}
+local rankNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+rankNote:SetPoint("TOPLEFT", 44, -464)
+for i = 1, 10 do
+  local c = CreateFrame("CheckButton", nil, optionsPanel)
+  c:SetSize(20, 20)
+  c:SetPoint("TOPLEFT", 40 + ((i - 1) % 5) * 112, -460 - math.floor((i - 1) / 5) * 22)
+  c:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+  c:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+  c:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+  c:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  local label = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  label:SetPoint("LEFT", c, "RIGHT", 2, 0)
+  label:SetWidth(88)
+  label:SetJustifyH("LEFT")
+  if label.SetWordWrap then label:SetWordWrap(false) end
+  c:SetScript("OnClick", function(self) ns.setAssistTick(self.rank, self:GetChecked()) end)
+  c:Hide()
+  label:Hide()
+  rankTicks[i] = { box = c, label = label }
 end
-rankBox:SetScript("OnEnterPressed", saveRank)
-rankBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= ns.assistRank then saveRank(self) end end)
-rankBox:SetScript("OnEscapePressed", function(self) self:SetText(ns.assistRank or "Herald"); self:ClearFocus() end)
-refreshers[#refreshers + 1] = function() rankBox:SetText(ns.assistRank or "Herald") end
+refreshers[#refreshers + 1] = function()
+  local ranks, ticked = ns.guildRanks(), ns.assistTicks()
+  for i, t in ipairs(rankTicks) do
+    local r = ranks[i]
+    if r and r ~= "" then
+      t.box.rank = r
+      t.label:SetText(r)
+      t.box:SetChecked(ticked[lower(r)] == true)
+      t.box:Show()
+      t.label:Show()
+    else
+      t.box:Hide()
+      t.label:Hide()
+    end
+  end
+  rankNote:SetText(#ranks == 0 and "Your guild's ranks show here once you're in a guild." or "")
+end
 
 -- The keyword: the tick beside each event (off until the officer ticks it), and the word that asks for an invite.
 local keyLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-keyLabel:SetPoint("TOPLEFT", 20, -474)
+keyLabel:SetPoint("TOPLEFT", 20, -512)
 keyLabel:SetText("Keyword")
 local keyBox = CreateFrame("EditBox", nil, optionsPanel)
 keyBox:SetSize(110, 22)
@@ -1582,7 +1643,7 @@ refreshers[#refreshers + 1] = function() keyBox:SetText(ns.keyword or "RFD") end
 
 -- Raid size: when your raid counts as full (39 leaves a place for an officer hopping in to change layers).
 local capLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-capLabel:SetPoint("TOPLEFT", 260, -474)
+capLabel:SetPoint("TOPLEFT", 260, -512)
 capLabel:SetText("Raid size")
 local capBox = CreateFrame("EditBox", nil, optionsPanel)
 capBox:SetSize(44, 22)
@@ -1610,7 +1671,7 @@ optCheck(-412, "Untick Take asks when my raid is full, so the next officer takes
 
 -- Promotion rules for "Up for promotion" on Update notes: "Rank>Next rank:CTA", comma between rules.
 local promoLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-promoLabel:SetPoint("TOPLEFT", 20, -564)
+promoLabel:SetPoint("TOPLEFT", 20, -602)
 promoLabel:SetText("Promotions")
 local promoBox = CreateFrame("EditBox", nil, optionsPanel)
 promoBox:SetSize(330, 22)
