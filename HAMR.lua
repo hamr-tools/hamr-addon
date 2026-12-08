@@ -137,11 +137,12 @@ local function rosterIndex(entries)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- The window: three tabs, each a text box for copying and pasting, or a list of note changes with a Save button each.
--- Built from plain frames and textures plus three of the game's oldest templates, so a patch is unlikely to break it.
+-- The window: the event you're on in the title bar (click it for the Events tab), and four tabs: Raid (building
+-- raids), Events, Ticks (notes, in four steps) and Recruits. Built from plain frames and textures plus three of
+-- the game's oldest templates, so a patch is unlikely to break it.
 
 local frame = CreateFrame("Frame", "HAMRFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-frame:SetSize(600, 500)
+frame:SetSize(600, 530)
 frame:SetPoint("CENTER")
 frame:SetFrameStrata("DIALOG")
 frame:SetMovable(true)
@@ -168,16 +169,41 @@ crest:SetPoint("TOPLEFT", 20, -16)
 crest:SetTexture(ICON)
 local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 title:SetPoint("LEFT", crest, "RIGHT", 8, 0)
-title:SetText("HAMR Tools")
+title:SetText("HAMR")
+-- The event you're on, beside the name: Events.lua writes it in and opens the Events tab from it.
+local pill = CreateFrame("Button", nil, frame)
+pill:SetSize(310, 28)
+pill:SetPoint("LEFT", title, "RIGHT", 14, 0)
+pill.edge = pill:CreateTexture(nil, "BACKGROUND", nil, -8)
+pill.edge:SetPoint("TOPLEFT", -1, 1)
+pill.edge:SetPoint("BOTTOMRIGHT", 1, -1)
+pill.edge:SetColorTexture(1, 0.82, 0, 0.35)
+pill.back = pill:CreateTexture(nil, "BACKGROUND")
+pill.back:SetAllPoints()
+pill.back:SetColorTexture(0.12, 0.1, 0.08, 1)
+local pillGlow = pill:CreateTexture(nil, "HIGHLIGHT")
+pillGlow:SetAllPoints()
+pillGlow:SetColorTexture(1, 0.82, 0, 0.12)
+pill.text = pill:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+pill.text:SetPoint("LEFT", 8, 0)
+pill.text:SetPoint("RIGHT", -24, 0)
+pill.text:SetJustifyH("LEFT")
+if pill.text.SetWordWrap then pill.text:SetWordWrap(false) end
+pill.text:SetText("Events")
+pill.arrow = pill:CreateTexture(nil, "ARTWORK")
+pill.arrow:SetSize(16, 16)
+pill.arrow:SetPoint("RIGHT", -5, 0)
+pill.arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
 local gameTag = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-gameTag:SetPoint("LEFT", title, "RIGHT", 8, -1)
-gameTag:SetText(GAME_LABEL .. "   v" .. VERSION)
--- "Who has HAMR?", beside the version: everyone online with the addon, and which version.
+gameTag:SetPoint("TOPRIGHT", -42, -20)
+gameTag:SetJustifyH("RIGHT")
+gameTag:SetText(GAME_LABEL .. "  v" .. VERSION)
+-- "Who has HAMR?", under the version: everyone online with the addon, and which version.
 local whoLink = CreateFrame("Button", nil, frame)
-whoLink:SetPoint("LEFT", gameTag, "RIGHT", 14, 0)
+whoLink:SetPoint("TOPRIGHT", -42, -34)
 whoLink:SetSize(110, 16)
 local whoLinkText = whoLink:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-whoLinkText:SetPoint("LEFT")
+whoLinkText:SetPoint("RIGHT")
 whoLinkText:SetText("Who has HAMR?")
 whoLink:SetScript("OnEnter", function() whoLinkText:SetTextColor(1, 1, 1) end)
 whoLink:SetScript("OnLeave", function() whoLinkText:SetTextColor(1, 0.82, 0) end)
@@ -266,27 +292,22 @@ list:SetSize(510, 10)
 listScroll:SetScrollChild(list)
 local rows = {}
 
--- Tabs: plain buttons with a gold line under the open one. Other files add theirs with ns.addTab.
-local tabButtons, tabCount, currentTab, view = {}, 0, nil, 0
+-- Tabs: plain buttons with a gold line under the open one, always Raid, Events, Ticks, Recruits whichever file adds
+-- them first (ns.addTab). Other screens are pages without a tab of their own (ns.addPage): Who has HAMR, and the
+-- copies for the site. A page lights up the tab it belongs to; Ticks' pages also light up their step.
+local tabButtons, currentTab, view = {}, nil, 0
 local tabOrder = {}
+local TAB_RANK = { rfd = 1, events = 2, notes = 3, welcome = 4 }
+local PAGE_OF = { ticks = { "notes", 1 }, notes = { "notes", 2 }, promos = { "notes", 3 }, send = { "notes", 4 },
+                  roster = { "notes", 4 }, raid = { "notes", 4 } }
 ns.panels, ns.tabs = {}, {}         -- frames hidden whenever a tab opens; {key = function that opens it}
-ns.hiddenTabs = { raid = true }     -- the Raid list tab is off unless the options turn it on
 
--- Lines the tabs up left to right, leaving out hidden ones.
 local function layoutTabs()
-  local shown = 0
-  for _, key in ipairs(tabOrder) do if not ns.hiddenTabs[key] then shown = shown + 1 end end
-  local w = math.min(106, math.floor(556 / math.max(shown, 1)) - 4)       -- five at full width; six still fit
-  local x = 0
-  for _, key in ipairs(tabOrder) do
+  table.sort(tabOrder, function(a, b) return (TAB_RANK[a] or 9) < (TAB_RANK[b] or 9) end)
+  for i, key in ipairs(tabOrder) do
     local b = tabButtons[key]
     b:ClearAllPoints()
-    if ns.hiddenTabs[key] then b:Hide() else
-      b:SetWidth(w)
-      b:SetPoint("BOTTOMLEFT", divider, "TOPLEFT", x * (w + 4), 0)
-      b:Show()
-      x = x + 1
-    end
+    b:SetPoint("BOTTOMLEFT", divider, "TOPLEFT", (i - 1) * 124, 0)
   end
 end
 ns.layoutTabs = layoutTabs
@@ -297,11 +318,11 @@ local function tabLook(b, selected)
   if selected then b.line:Show() else b.line:Hide() end
 end
 
+function ns.addPage(key, run) ns.tabs[key] = run end
+
 function ns.addTab(key, label, run)
-  tabCount = tabCount + 1
   local b = CreateFrame("Button", nil, frame)
-  b:SetSize(106, 26)          -- five fit across the window
-  b:SetPoint("BOTTOMLEFT", divider, "TOPLEFT", (tabCount - 1) * 110, 0)
+  b:SetSize(120, 26)
   b.back = b:CreateTexture(nil, "BACKGROUND")
   b.back:SetAllPoints()
   local glow = b:CreateTexture(nil, "HIGHLIGHT")
@@ -325,13 +346,52 @@ function ns.addTab(key, label, run)
   return b
 end
 
+-- Ticks, in four steps: a row of buttons under the tabs. The rest of the Ticks pages sit lower to make room.
+local STEPS = { "Get ticks", "Paste notes", "Promotions", "Send to the site" }
+local stepBar = CreateFrame("Frame", nil, frame)
+stepBar:SetPoint("TOPLEFT", 24, -90)
+stepBar:SetSize(552, 24)
+stepBar:Hide()
+ns.steps = {}
+for i, name in ipairs(STEPS) do
+  local b = CreateFrame("Button", nil, stepBar)
+  b:SetSize(135, 24)
+  b:SetPoint("TOPLEFT", (i - 1) * 139, 0)
+  b.back = b:CreateTexture(nil, "BACKGROUND")
+  b.back:SetAllPoints()
+  local glow = b:CreateTexture(nil, "HIGHLIGHT")
+  glow:SetAllPoints()
+  glow:SetColorTexture(1, 0.82, 0, 0.1)
+  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  b.label:SetPoint("CENTER")
+  b.name = i .. "   " .. name
+  b.label:SetText(b.name)
+  ns.steps[i] = b
+end
+local function stepLook(current)
+  for i, b in ipairs(ns.steps) do
+    b.back:SetColorTexture(1, 0.82, 0, i == current and 0.22 or 0.05)
+    b.label:SetFontObject(i == current and GameFontHighlightSmall or GameFontNormalSmall)
+  end
+end
+local cur          -- the note being copied (below): it moves with the steps
+
 -- Opens a tab with a fresh screen. Returns a number that changes with every screen, so a roster that arrives after
 -- someone has moved on to another tab is dropped instead of drawn over it.
 local function open(key, hintText)
   view = view + 1
   setBusy(nil)
   currentTab = key
-  for k, b in pairs(tabButtons) do tabLook(b, k == key) end
+  local page = PAGE_OF[key]
+  local tab = page and page[1] or key
+  for k, b in pairs(tabButtons) do tabLook(b, k == tab) end
+  local down = page and 30 or 0
+  if page then stepLook(page[2]); stepBar:Show() else stepBar:Hide() end
+  hint:SetPoint("TOPLEFT", 24, -94 - down)
+  textScroll:SetPoint("TOPLEFT", 24, -146 - down)
+  cur:SetPoint("TOPLEFT", 24, -150 - down)
+  listScroll:SetPoint("TOPLEFT", 24, -220 - down)
+  second:SetWidth(110)
   hint:SetText(hintText)
   textScroll:Hide()
   listScroll:Hide()
@@ -341,6 +401,7 @@ local function open(key, hintText)
   second:Hide()
   second:SetScript("OnClick", nil)
   frame:Show()
+  if ns.onOpen then ns.onOpen(key) end
   return view
 end
 
@@ -559,7 +620,7 @@ local function seePeer(sender, version)
     toldNewer = p.version
     say(ORANGE .. "A newer HAMR is out: " .. p.version .. " (" .. name .. " has it). Yours is " .. VERSION
         .. ". Update it the way you installed it, then type /reload.|r")
-    gameTag:SetText(GAME_LABEL .. "   v" .. VERSION .. ORANGE .. "  (" .. p.version .. " is out)|r")
+    gameTag:SetText(ORANGE .. p.version .. " is out|r")          -- short: the event button is beside it
   end
   if drawWho then drawWho() end
 end
@@ -679,7 +740,7 @@ end
 -- selects the next. The list is in name order, like the guild window sorted by Name, so both go down together.
 -- HAMR never touches the guild window itself: an addon reaching into it could stop the game's own note saving too.
 
-local cur = CreateFrame("Frame", nil, frame)
+cur = CreateFrame("Frame", nil, frame)
 cur:SetPoint("TOPLEFT", 24, -150)
 cur:SetPoint("RIGHT", -24, 0)
 cur:SetHeight(62)
@@ -796,6 +857,13 @@ local lastNotes, lastSummary, curIndex        -- the checked list stays while yo
 local function actionable(item) return item.state ~= "info" and item.state ~= "same" end
 local function todo(item) return actionable(item) and not item.saved and not item.passed end
 
+-- Step 2 says how many are left on its button.
+local function stepCount()
+  local left = 0
+  for _, item in ipairs(lastNotes or {}) do if actionable(item) and not item.saved then left = left + 1 end end
+  ns.steps[2].label:SetText(ns.steps[2].name .. (left > 0 and ("  (" .. left .. ")") or ""))
+end
+
 -- Puts the keyboard in the box with the note selected, unless the officer is typing somewhere else (the guild
 -- window's note): then it waits for them.
 local function focusBox()
@@ -848,6 +916,7 @@ local function drawNotes()
     cur.tip:SetText(done == total and "" or "The rest turn green once the game's roster shows them. Go to any row to do it again.")
   end
   if total > 0 then status:SetText(done .. " of " .. total .. " done" .. (done == total and ": every note matches the site." or ".")) end
+  stepCount()
 end
 
 -- Makes row i the one being copied, scrolled into view.
@@ -917,21 +986,10 @@ end)
 
 local importNotes
 
--- Where you are in updating the notes: paste, check, update. Done steps are green, the current one gold.
-local STEPS = { "Paste", "Check", "Update by hand" }
-local function steps(current)
-  local parts = {}
-  for i, name in ipairs(STEPS) do
-    local text = "Step " .. i .. ": " .. name
-    parts[i] = (i < current and (GREEN .. text .. "|r")) or (i == current and (GOLD .. text .. "|r")) or (GREY .. text .. "|r")
-  end
-  return table.concat(parts, GREY .. "    >    |r")
-end
-
 local function showNotes(items, summary)
   if items ~= lastNotes then curIndex = nil end
   lastNotes, lastSummary = items, summary
-  open("notes", steps(3) .. "\n" .. summary)
+  open("notes", summary)
   edit:ClearFocus()         -- the paste box had the keyboard; the note to copy gets it now
   textScroll:Hide()
   cur:Show()
@@ -1007,17 +1065,17 @@ local function rulesText()
   return #parts > 0 and table.concat(parts, ", ") or "none set"
 end
 
-local function showPromos(back)
-  local asked = open("notes", "Reading the guild roster.")
+local function showPromos()
+  local asked = open("promos", "Reading the guild roster.")
   setBusy("Reading the guild roster")
   withRoster(function()
     if asked ~= view then return end
     setBusy(nil)
     local list = promotions(rosterEntries(), lastNotes and lastWant or nil)
     local lines = promoLines(list)
-    showText("notes", GOLD .. #list .. " up for promotion|r" .. GREY .. " (" .. rulesText() .. "; change the rules in HAMR's options). "
+    showText("promos", GOLD .. #list .. " up for promotion|r" .. GREY .. " (" .. rulesText() .. "; change the rules in HAMR's options). "
              .. "From the notes" .. (lastNotes and lastWant and " and the site's totals you just checked" or "") .. ". Nobody is promoted for you.|r",
-             #lines > 0 and table.concat(lines, "\n") or "Nobody yet.", "Back", back)
+             #lines > 0 and table.concat(lines, "\n") or "Nobody yet.", "Read again", showPromos)
   end)
 end
 
@@ -1038,7 +1096,7 @@ local function readTotals(text)
   local eventId, eventTitle = lines[1]:match("event=(%d+)%s*(.-)$")
   local fromAddon = lines[1]:match("^HAMR%-NOTES%s+%d+%s+%a+%s+addon%s+(.-)$")     -- Add ticks on an addon event
   local ev = eventId and { id = tonumber(eventId), title = (eventTitle ~= "" and eventTitle) or ("event " .. eventId) } or nil
-  hint:SetText(steps(2) .. "\nChecking each name against the guild roster. Nothing is saved yet.")
+  hint:SetText("Checking each name against the guild roster. Nothing is saved yet.")
   setBusy("Checking against the guild roster")
   local asked = view
   withRoster(function()
@@ -1132,7 +1190,7 @@ end
 function ns.addTicks(names, kind, title, base)
   lastNotes = nil
   local label = kind == "hw" and "HW" or "CTA"
-  local asked = open("notes", steps(2) .. "\nWorking out everyone's new note: their count when the event was made, +1 " .. label .. ".")
+  local asked = open("ticks", "Working out everyone's new note: their count when the event was made, +1 " .. label .. ".")
   setBusy("Reading the guild roster")
   withRoster(function()
     if asked ~= view then return end
@@ -1236,13 +1294,19 @@ exportRoster = function()
   end)
 end
 
+-- Step 1: the ticks come from an ended event (HAMR works out the notes) or from the site's totals, pasted.
 importNotes = function()
   local last = recentApplied(1)[1]
-  showPaste("notes", steps(1) .. "\nOn the site, press \"Copy for the addon\" (a published event, or \"Copy all\" on Tallies), paste it here (Ctrl+V), then Check.",
-            "Check", readTotals)
-  second:SetText("Promotions")
-  second:SetScript("OnClick", function() showPromos(function() importNotes() end) end)
-  second:Show()
+  local ended = ns.toTick and ns.toTick()
+  showPaste("ticks", (ended and (GOLD .. ended.title .. "|r has ended and nobody has added its ticks: Add ticks below. ") or
+                      "An event's ticks: once it's ended, Add ticks on the Events tab. ")
+            .. GREY .. "Or paste the site's totals here (\"Copy for the addon\" on the site), then Check.|r", "Check", readTotals)
+  if ended then
+    second:SetText("Add " .. ended.label .. " ticks: " .. (#ended.title > 16 and (ended.title:sub(1, 15) .. "...") or ended.title))
+    second:SetWidth(220)
+    second:SetScript("OnClick", ended.add)
+    second:Show()
+  end
   local kept = db().lastPaste
   if type(kept) == "table" and type(kept.text) == "string" and now() - (kept.at or 0) < 86400 then
     edit:SetText(kept.text)
@@ -1253,22 +1317,73 @@ importNotes = function()
   end
 end
 
-ns.addTab("raid", "Raid list", function() exportRaid() end)
-ns.addTab("roster", "Guild notes", function() exportRoster() end)
-ns.addTab("notes", "Update notes", function() if lastNotes then showNotes(lastNotes, lastSummary) else importNotes() end end)
+-- Step 2 with nothing checked yet says where the list comes from.
+local function showList()
+  if lastNotes then showNotes(lastNotes, lastSummary) return end
+  open("notes", "Nothing to paste yet. " .. GREY .. "Step 1 first: an ended event's ticks, or the site's totals.|r")
+  action:SetText("Get ticks")
+  action:SetScript("OnClick", function() importNotes() end)
+  action:Show()
+end
+
+-- Step 4: copies for the site. An event's list of who came is on the Events tab (Copy for the site).
+local send = CreateFrame("Frame", nil, frame)
+send:SetPoint("TOPLEFT", 24, -150)
+send:SetPoint("BOTTOMRIGHT", -24, 54)
+send:Hide()
+table.insert(ns.panels, send)
+for i, s in ipairs({ { "Copy guild notes", "Every tick note, for \"Compare with the game\" on the site's Tallies page.", function() exportRoster() end },
+                     { "Copy raid list", "Your group now, for an event's list on the site.", function() exportRaid() end } }) do
+  local b = CreateFrame("Button", nil, send, "UIPanelButtonTemplate")
+  b:SetSize(150, 26)
+  b:SetPoint("TOPLEFT", 0, -(i - 1) * 44)
+  b:SetText(s[1])
+  b:SetScript("OnClick", s[3])
+  local t = send:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  t:SetPoint("LEFT", b, "RIGHT", 12, 0)
+  t:SetPoint("RIGHT", send, "RIGHT", 0, 0)
+  t:SetJustifyH("LEFT")
+  t:SetText(s[2])
+end
+local sendNote = send:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+sendNote:SetPoint("TOPLEFT", 0, -100)
+sendNote:SetPoint("RIGHT", 0, 0)
+sendNote:SetJustifyH("LEFT")
+sendNote:SetText("Who came to an event: on the Events tab, pick the event, Copy for the site.")
+local function showSend()
+  open("send", "What the site needs from the game. Each is text to copy (Ctrl+C) and paste on the site.")
+  send:Show()
+end
+
+ns.addTab("notes", "Ticks", function() if lastNotes then showNotes(lastNotes, lastSummary) else importNotes() end end)      -- step 2, or 1 with no list yet
+ns.addPage("ticks", function() importNotes() end)
+ns.addPage("promos", function() showPromos() end)
+ns.addPage("send", showSend)
+ns.addPage("raid", function() exportRaid() end)
+ns.addPage("roster", function() exportRoster() end)
+for i, run in ipairs({ function() importNotes() end, showList, function() showPromos() end, showSend }) do
+  ns.steps[i]:SetScript("OnClick", run)
+end
 
 local options          -- below, with the options page
-local lastTab = "events"
+local lastTab = "rfd"
+local function firstTab() return ns.tabs.rfd and "rfd" or "notes" end
 local function showTab(key)
-  if not ns.tabs[key] then key = "events" end
-  lastTab = key
-  db().lastTab = key
+  if not ns.tabs[key] then key = firstTab() end
+  local page = PAGE_OF[key]
+  local tab = page and page[1] or key
+  if tabButtons[tab] then          -- remembered: a tab, not a page without one
+    lastTab = tab
+    db().lastTab = tab
+    if tab ~= "events" then ns.workTab = tab end
+  end
   ns.tabs[key]()
 end
 ns.showTab = showTab
+function ns.backTab() showTab(ns.workTab or firstTab()) end      -- from Events (the title bar's button) to the tab you were on
 
 local function toggleWindow()
-  if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or "events") end      -- Events, unless they keep the last tab
+  if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or firstTab()) end      -- Raid, unless they keep the last tab
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1277,7 +1392,7 @@ end
 
 local docked = {}          -- parent name -> our tab on it
 local function openFromTab()
-  if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or "events") end
+  if frame:IsShown() then frame:Hide() else showTab(options().keepTab and lastTab or firstTab()) end
 end
 local function tabTip(self)
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1443,14 +1558,12 @@ local function applyOptions()
   ns.outsiders = o.outsiders == true
   ns.autoAssist = o.autoAssist ~= false
   ns.untickFull = o.untickFull ~= false
-  ns.autoRaid = o.autoRaid ~= false          -- a party you lead becomes a raid by itself (the RFD tab's tick)
+  ns.autoRaid = o.autoRaid ~= false          -- a party you lead becomes a raid by itself (the Raid tab's tick)
   local cap = math.floor(tonumber(o.raidCap) or 40)
   ns.raidCap = (cap >= 2 and cap <= 40) and cap or 40
   ns.assistRank = (type(o.assistRank) == "string" and trim(o.assistRank) ~= "") and trim(o.assistRank):sub(1, 30) or "Herald"
   local word = trim(tostring(o.keyword or "")):gsub("[^%w]", "")
   ns.keyword = word ~= "" and word:sub(1, 12) or "RFD"
-  ns.hiddenTabs.raid = not o.raidTab
-  layoutTabs()
   if ns.onOptions then ns.onOptions() end
   if settings().hide then mini:Hide() else mini:Show() end
 end
@@ -1512,7 +1625,7 @@ local function optHead(y, text)
   t:SetText(text)
 end
 optHead(-62, "The window")
-optHead(-288, "Raids (the RFD tab)")
+optHead(-288, "Raids (the Raid tab)")
 optHead(-576, "Notes")
 
 local function optSlider(y, label, low, high, step, get, set, shown)
@@ -1567,10 +1680,9 @@ optSlider(-150, "Window size", 0.7, 1.4, 0.05, function() return options().scale
 optCheck(-178, "Show the button by the minimap", function() return not settings().hide end, function(on) settings().hide = not on end)
 optCheck(-204, "Lock the window in place", function() return options().locked == true end, function(on) options().locked = on end)
 optCheck(-230, "Open on the tab I used last, even after logging out", function() return options().keepTab == true end, function(on) options().keepTab = on end)
-optCheck(-256, "Show the Raid list tab (your raid as text, to paste on the site)", function() return options().raidTab == true end, function(on) options().raidTab = on end)
 optCheck(-308, "Invites by HAMR (Invite, Re-invite, Disband). Untick if another addon does your invites",
          function() return options().raidInvites ~= false end, function(on) options().raidInvites = on end)
-optCheck(-334, "Take asks: guildies who whisper you the keyword (while Take asks is ticked)",
+optCheck(-334, "Take asks: guildies who whisper you the keyword (while the Raid tab's switch is on)",
          function() return options().whisperInvites ~= false end, function(on) options().whisperInvites = on end)
 optCheck(-360, "... and guildies who say it in guild chat",
          function() return options().guildChat ~= false end, function(on) options().guildChat = on end)
@@ -1674,10 +1786,10 @@ capBox:SetScript("OnEnterPressed", saveCap)
 capBox:SetScript("OnEditFocusLost", function(self) if self:GetText() ~= tostring(ns.raidCap) then saveCap(self) end end)
 capBox:SetScript("OnEscapePressed", function(self) self:SetText(tostring(ns.raidCap or 40)); self:ClearFocus() end)
 refreshers[#refreshers + 1] = function() capBox:SetText(tostring(ns.raidCap or 40)) end
-optCheck(-412, "Untick Take asks when my raid is full, so the next officer takes over",
+optCheck(-412, "Turn off taking asks when my raid is full, so the next officer takes over",
          function() return options().untickFull ~= false end, function(on) options().untickFull = on end)
 
--- Promotion rules for "Up for promotion" on Update notes: "Rank>Next rank:CTA", comma between rules.
+-- Promotion rules for Ticks' Promotions step: "Rank>Next rank:CTA", comma between rules.
 local promoLabel = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 promoLabel:SetPoint("TOPLEFT", 20, -602)
 promoLabel:SetText("Promotions")
@@ -1695,7 +1807,7 @@ local promoNote = optionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisable
 promoNote:SetPoint("TOPLEFT", promoLabel, "BOTTOMLEFT", 0, -10)
 promoNote:SetWidth(560)
 promoNote:SetJustifyH("LEFT")
-promoNote:SetText("Who Update notes lists as up for promotion. Write Rank>Next rank:CTA needed, a comma between rules. Blank puts back " .. ns.DEFAULT_PROMOS .. ".")
+promoNote:SetText("Who the Ticks tab's Promotions step lists as up for promotion. Write Rank>Next rank:CTA needed, a comma between rules. Blank puts back " .. ns.DEFAULT_PROMOS .. ".")
 local function promoShown() local o = options() return type(o.promos) == "string" and o.promos or ns.DEFAULT_PROMOS end
 local function savePromos(self)
   local text = trim(self:GetText())
@@ -1756,7 +1868,7 @@ loader:SetScript("OnEvent", function(self, event, name)
   applyOptions()
   registerOptions()
   refreshOptions()
-  if options().keepTab and type(db().lastTab) == "string" then lastTab = db().lastTab end
+  if options().keepTab and type(db().lastTab) == "string" and tabButtons[db().lastTab] then lastTab = db().lastTab end
   ns.startComms()
 end)
 
@@ -1775,7 +1887,7 @@ SlashCmdList.HAMR = function(msg)
     s.hide = not s.hide
     if s.hide then mini:Hide(); say("Minimap button hidden. /hamr minimap brings it back.") else mini:Show() end
     refreshOptions()
-  elseif command == "welcome" then showTab("welcome")
+  elseif command == "welcome" or command == "recruits" then showTab("welcome")
   elseif command == "events" then showTab("events")
   elseif command == "options" then ns.openOptions()
   elseif command == "who" then showWho()
@@ -1805,11 +1917,11 @@ SlashCmdList.HAMR = function(msg)
   elseif command == "" then toggleWindow()
   else
     say("/hamr - open or close the window")
-    say("/hamr events - events: create one, track your raid, add its ticks once it's ended")
-    say("/hamr notes - paste each new note into the guild window, one after another")
+    say("/hamr events - Events: create one, track your raid, add its ticks once it's ended")
+    say("/hamr notes - Ticks: paste each new note into the guild window, one after another")
     say("/hamr roster - every tick note as text, for the site's Compare with the game")
     say("/hamr raid - your group as text, for an event's list on the site")
-    say("/hamr welcome - the Onboarding tab, for talking with a recruit")
+    say("/hamr recruits - the Recruits tab, for talking with a recruit")
     say("/hamr who - everyone online with HAMR, and their version")
     say("/hamr done - which events' notes have been updated, and by whom")
     say("/hamr errors - the game's last red error messages, and whether HAMR did something just before")
@@ -1822,6 +1934,7 @@ end
 -- What the addon's other files need from this one.
 ns.frame, ns.open, ns.status, ns.hint, ns.action, ns.second = frame, open, status, hint, action, second
 ns.showText = showText
+ns.pill = pill
 ns.applyOptions = applyOptions
 function ns.setOption(key, value) options()[key] = value; applyOptions(); refreshOptions() end
 ns.VERSION, ns.newer = VERSION, newer

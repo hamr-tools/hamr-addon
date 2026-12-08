@@ -110,10 +110,11 @@ local function raceLine(p, member)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- The panel: recent whispers down the left; on the right the recruit, your talking points, your notes and the invite.
+-- The Recruits tab: recent whispers down the left; on the right the recruit, with Reply, the Discord link and the
+-- guild invite under their name, then your talking points, your notes, and how it went.
 
 local panel = CreateFrame("Frame", nil, ns.frame)
-panel:SetPoint("TOPLEFT", 24, -146)
+panel:SetPoint("TOPLEFT", 24, -128)
 panel:SetPoint("BOTTOMRIGHT", -24, 54)
 panel:Hide()
 table.insert(ns.panels, panel)
@@ -194,17 +195,21 @@ useTarget:SetPoint("TOPLEFT", 0, -46 - SHOWN * 34)
 
 local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 header:SetPoint("TOPLEFT", 166, -4)
-header:SetPoint("RIGHT", -92, 0)
+header:SetPoint("RIGHT", 0, 0)
 header:SetJustifyH("LEFT")
-local reply = button(86, "Reply")
-reply:SetPoint("TOPRIGHT", 0, 0)
+local reply = button(80, "Reply")
+reply:SetPoint("TOPLEFT", 166, -24)
+local toChat = button(170, "Put Discord link in chat")
+toChat:SetPoint("LEFT", reply, "RIGHT", 6, 0)
+local invite = button(124, "Guild invite")
+invite:SetPoint("LEFT", toChat, "RIGHT", 6, 0)
 
 local pointsLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-pointsLabel:SetPoint("TOPLEFT", 166, -32)
+pointsLabel:SetPoint("TOPLEFT", 166, -60)
 pointsLabel:SetText("Talking points " .. GREY .. "· yours to tick as you go; nothing is sent|r")
 local points = {}
 for i, pt in ipairs(POINTS) do
-  local y = -48 - (i - 1) * 28
+  local y = -76 - (i - 1) * 26
   local row = { key = pt.key, default = pt.text }
   row.check = checkbox(166, y)
   row.box = textBox(192, y, 360)
@@ -217,29 +222,29 @@ for i, pt in ipairs(POINTS) do
   points[i] = row
 end
 
+local notesLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+notesLabel:SetPoint("TOPLEFT", 166, -184)
+notesLabel:SetText("Your notes " .. GREY .. "· what they play, when, who brought them|r")
+local notes = textBox(166, -200, 386)
+notes:SetScript("OnTextChanged", function(self, typed) if typed and focus then focus.note = self:GetText() end end)
+
+-- How it went: Joined goes by itself (invited, then in the roster); the other two take them off the list.
+local outcomeLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+outcomeLabel:SetPoint("TOPLEFT", 166, -240)
+outcomeLabel:SetText("How did it go?")
+local declined = button(110, "Didn't join")
+declined:SetPoint("LEFT", outcomeLabel, "RIGHT", 10, 0)
+local notRecruit = button(110, "Not a recruit")
+notRecruit:SetPoint("LEFT", declined, "RIGHT", 6, 0)
+
 -- The clan's Discord link, put in the chat box to them for the officer to send (or not). Editable, for other guilds.
-local discordLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-discordLabel:SetPoint("TOPLEFT", 166, -166)
+local discordLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+discordLabel:SetPoint("TOPLEFT", 166, -282)
 discordLabel:SetText("Discord link")
-local discordBox = textBox(240, -162, 202)
+local discordBox = textBox(240, -278, 312)
 discordBox:SetScript("OnTextChanged", function(self, typed)          -- each guild its own link
   if typed then local w = store(); w.discords = type(w.discords) == "table" and w.discords or {}; w.discords[guildNow()] = ns.trim(self:GetText()) end
 end)
-local toChat = button(104, "Put in chat")
-toChat:SetPoint("LEFT", discordBox, "RIGHT", 6, 0)
-
-local notesLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-notesLabel:SetPoint("TOPLEFT", 166, -196)
-notesLabel:SetText("Notes " .. GREY .. "· for you: what they play, when, who brought them|r")
-local notes = textBox(166, -212, 386)
-notes:SetScript("OnTextChanged", function(self, typed) if typed and focus then focus.note = self:GetText() end end)
-
-local invite = button(130, "Guild invite")
-invite:SetPoint("TOPLEFT", 166, -252)
-local declined = button(110, "Didn't join")
-declined:SetPoint("LEFT", invite, "RIGHT", 6, 0)
-local notRecruit = button(110, "Not a recruit")
-notRecruit:SetPoint("LEFT", declined, "RIGHT", 6, 0)
 
 local draw
 
@@ -260,7 +265,8 @@ draw = function()
     if (store().showGuild or not p.member) and #shown < SHOWN then shown[#shown + 1] = p end
     if p.member then hidden = hidden + 1 end
   end
-  if #shown > 0 then whoLabel:SetText("Recent whispers")
+  ns.recruitCount(#recentHere() - hidden)
+  if #shown > 0 then whoLabel:SetText("Whispered you")
   elseif hidden > 0 and not store().showGuild then whoLabel:SetText(GREY .. "Only guild members so far|r")
   else whoLabel:SetText(GREY .. "No whispers yet|r") end
   for i, b in ipairs(picks) do
@@ -398,7 +404,7 @@ listener:SetScript("OnEvent", function(_, event, _, sender, ...)
     local p = remember(sender, guid, race, raceKey)
     p.member = inGuild(p, guildNames())
     if not focus and not p.member then focus = p end       -- a recruit, not a clanmate saying hello
-    if panel:IsShown() then draw() end
+    if panel:IsShown() then draw() elseif ns.recruitCount then ns.recruitCount() end
   end)
 end)
 
@@ -414,12 +420,25 @@ useTarget:SetScript("OnClick", function()
 end)
 
 showWelcome = function()
-  ns.open("welcome", "When a recruit whispers you, they're listed here. Talk to them yourself: Reply opens your chat to them.\n"
-          .. GREY .. "Nothing here is sent for you. The talking points and notes are your own reminders.|r")
+  ns.open("welcome", "Recruits who whispered you. Talk to them yourself: Reply opens your chat to them.\n"
+          .. GREY .. "Nothing here is sent for you: buttons only put text in your chat box.|r")
   panel:Show()
   ns.second:SetText("History")
   ns.second:SetScript("OnClick", showHistory)
   ns.second:Show()
   draw()
 end
-ns.addTab("welcome", "Onboarding", function() showWelcome() end)
+local tab = ns.addTab("welcome", "Recruits", function() showWelcome() end)
+-- The tab says how many recruits are waiting on the list (guild members who whispered don't count).
+function ns.recruitCount(n)
+  if n == nil then
+    local members, count = guildNames(), 0
+    for _, p in ipairs(recentHere()) do if not inGuild(p, members) then count = count + 1 end end
+    n = count
+  end
+  tab.label:SetText(n > 0 and ("Recruits  " .. GOLD .. n .. "|r") or "Recruits")
+end
+-- After logging in, once the roster has had time to arrive, so guild members aren't counted.
+local counter = CreateFrame("Frame")
+counter:RegisterEvent("PLAYER_LOGIN")
+counter:SetScript("OnEvent", function() C_Timer.After(15, function() pcall(ns.recruitCount) end) end)
