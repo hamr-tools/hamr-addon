@@ -1927,6 +1927,7 @@ SlashCmdList.HAMR = function(msg)
     say("/hamr errors - the game's last red error messages, and whether HAMR did something just before")
     say("/hamr minimap - hide or show the minimap button")
     say("/hamr options - HAMR's options (also under Options > AddOns > HAMR)")
+    say("/rwa <message> - a raid warning in your raid, and for every officer tracking your event (Put in chat)")
     say("/hamr testcap 4 - for a practice run: raids count as full at 4 until you /reload (/hamr testcap off)")
   end
 end

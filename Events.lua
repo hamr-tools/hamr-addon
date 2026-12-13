@@ -210,6 +210,11 @@ local function send(message, channel, target)
     for i, m in ipairs(queue) do
       if m[2] == channel and m[1]:sub(1, #key) == key then queue[i] = { message, channel, target } return end
     end
+  elseif kind == "RW" then                  -- Warn all raids: ahead of everything
+    if not pump:IsShown() then refill() end
+    table.insert(queue, 1, { message, channel, target })
+    pump:Show()
+    return
   elseif kind == "F\t" then
     local key = message:match("^(F\t[^\t]*\t)")
     for i = #queue, 1, -1 do
@@ -1544,6 +1549,8 @@ function ns.onEventMessage(p, channel, sender)
       setLive(p[2], clean(p[3], 40), tonumber(p[4]) or 0, (p[5] or "") ~= "" and clean(p[5], 60) or nil)
       changed = true
     end
+  elseif kind == "RW" then                   -- Warn all raids, from an officer on the event we track
+    if p[2] and p[2] == tiedId() and ns.onWarn then ns.onWarn(clean(p[3], 40), clean(p[4], 200)) end
   end
   if changed and draw then draw() end
 end
@@ -2140,7 +2147,25 @@ ui.saveBtn = ui.button(84, "Save group", 0, -186)
 ui.raidBtn = ui.button(100, "Convert to raid", 88, -186)
 ui.disbandBtn = ui.button(68, "Disband", 192, -186)
 ui.autoRaid = ui.tick(0, -212, "Auto convert to raid")
-ui.notes = ui.text("GameFontHighlightSmall", 0, -240, 260)
+
+-- Warn all raids (the raid leader's ask, 2026-12-12): the warning goes out in your own raid, since you pressed the
+-- button, and to every officer whose HAMR tracks the same event. They see it with Put in chat, which types /rw and
+-- the warning into their chat box for them to send: HAMR never speaks for an officer.
+ui.warnBox = CreateFrame("EditBox", nil, ui.left)
+ui.warnBox:SetSize(150, 22)
+ui.warnBox:SetPoint("TOPLEFT", 0, -240)
+ui.warnBox:SetAutoFocus(false)
+ui.warnBox:SetMaxLetters(200)
+ui.warnBox:SetFontObject(ChatFontNormal)
+ui.warnBox:SetTextInsets(6, 6, 0, 0)
+ui.warnBack = ui.warnBox:CreateTexture(nil, "BACKGROUND")
+ui.warnBack:SetAllPoints()
+ui.warnBack:SetColorTexture(0, 0, 0, 0.5)
+ui.warnHint = ui.warnBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+ui.warnHint:SetPoint("LEFT", 6, 0)
+ui.warnHint:SetText("Type a raid warning")
+ui.warnBtn = ui.button(106, "Warn all raids", 154, -240)
+ui.notes = ui.text("GameFontHighlightSmall", 0, -270, 260)
 ui.notes:SetJustifyV("TOP")
 
 ui.parent = nil
@@ -2364,9 +2389,91 @@ ui.autoRaid:SetScript("OnClick", function(self)
   drawFill()
 end)
 
+-- Where a warning goes in your own group, and the slash that types it: a raid warning needs lead or assist; without,
+-- it's said in raid (or party) chat.
+function ui.warnKind()
+  if IsInRaid() then
+    if UnitIsGroupLeader("player") or (UnitIsGroupAssistant and UnitIsGroupAssistant("player")) then return "RAID_WARNING", "/rw " end
+    return "RAID", "/raid "
+  elseif IsInGroup() then
+    return "PARTY", "/p "
+  end
+end
+-- From the box (its text) or /rwa (typed: tell says how it went in chat, since the window may be closed).
+function ui.warn(typed)
+  local text = clean(typed or ui.warnBox:GetText(), 200)
+  local tell = typed and ns.say or function(t) ns.status:SetText(t) end
+  if not typed then ui.warnBox:ClearFocus() end
+  if text == "" then
+    if typed then tell("/rwa <message> - a raid warning in your raid, and for every officer tracking your event") end
+    return
+  end
+  local e = tiedId() and events()[tiedId()]
+  if not (e and e.status == "open") then
+    tell(ORANGE .. "Not sent: track an event first (Events tab). The warning goes to every raid tracking it.|r")
+    return
+  end
+  if GetTime() - (ui.warnAt or -100) < 3 then
+    tell(ORANGE .. "Not sent: wait a few seconds between warnings.|r")
+    return
+  end
+  ui.warnAt = GetTime()
+  local kind = ui.warnKind()
+  local say = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  if kind and say then pcall(say, text, kind) end
+  send(table.concat({ "RW", e.id, me(), text }, "\t"), "GUILD")
+  if not typed then ui.warnBox:SetText("") end
+  tell(GREEN .. "Warning sent" .. (kind and " in your group" or "") .. ", and to every officer whose HAMR tracks " .. e.title
+       .. ".|r Each of them presses Put in chat to pass it on.")
+end
+SLASH_HAMRRWA1 = "/rwa"
+SlashCmdList.HAMRRWA = function(msg) ui.warn(msg or "") end
+ui.warnBox:SetScript("OnEnterPressed", function() ui.warn() end)
+ui.warnBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+ui.warnBox:SetScript("OnTextChanged", function(self)
+  if self:GetText() == "" then ui.warnHint:Show() else ui.warnHint:Hide() end
+end)
+ui.warnBtn:SetScript("OnClick", function() ui.warn() end)
+ui.warnBtn:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_TOP")
+  GameTooltip:AddLine("Warn all raids")
+  GameTooltip:AddLine("Your raid gets it at once (a raid warning if you lead or have assist). Every officer whose HAMR tracks the same event sees it on screen, with Put in chat to pass it to their raid.", 1, 1, 1, true)
+  GameTooltip:AddLine("Or type /rwa and your message, without opening HAMR.", 0.7, 0.7, 0.7, true)
+  GameTooltip:Show()
+end)
+ui.warnBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+-- Another officer's warning, for the event we track. Shown on screen with Put in chat, unless they're in our group
+-- (it's there already). Put in chat types it for us: we press Enter to send it, or Escape not to.
+function ui.warnToChat()
+  local w, _, slash = ui.lastWarn, ui.warnKind()
+  local open = ChatFrame_OpenChat or (ChatFrameUtil and ChatFrameUtil.OpenChat)
+  if not (w and slash and open) then return end
+  open(slash .. w.text)
+  ns.status:SetText("The warning is in your chat box. Press Enter to send it, or Escape not to.")
+end
+function ui.warned(from, text)
+  if from == "" or text == "" then return end
+  for n in pairs(groupNow()) do if nameKey(n) == nameKey(from) then return end end
+  ui.lastWarn = { from = from, text = text }
+  ns.say(GOLD .. from .. "|r warns all raids: |cffffffff" .. text .. "|r")
+  if not IsInGroup() then return end
+  if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+  if StaticPopupDialogs and StaticPopup_Show then
+    StaticPopupDialogs.HAMR_WARN = StaticPopupDialogs.HAMR_WARN or {
+      text = "%s warns all raids:\n\n|cffffffff%s|r", button1 = "Put in chat", button2 = "Not now",
+      OnAccept = function() ui.warnToChat() end, timeout = 120, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    if StaticPopup_Hide then StaticPopup_Hide("HAMR_WARN") end
+    StaticPopup_Show("HAMR_WARN", from, text)
+  end
+end
+ns.onWarn = ui.warned
+
 function ui.drawEvent(e)
   local on = e and rfdOn(e)
   ui.askLook(on)
+  if e then ui.warnBtn:Enable() else ui.warnBtn:Disable() end
   if not e then
     ui.askTitle:SetText(GREY .. "Take " .. keyword() .. " asks|r")
     ui.askSub:SetText("Track an event first (Events tab).")

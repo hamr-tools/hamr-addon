@@ -90,6 +90,11 @@ Building raids, on the raid leader's word. Nothing happens unless you press some
   bottom, has them all); and **Saved raids**, newest first: your saved groups and the tracked event's raids.
   **Re-invite (N)** invites whoever isn't in your group, skipping anyone offline. To move a raid to another layer:
   Disband, join a raid on the right layer, leave once you've moved, Re-invite.
+- **Warn all raids**: type a warning in the box under Auto convert to raid and press the button (or Enter). Your
+  raid gets it at once (a raid warning if you lead or have assist). Every officer tracking the same event with HAMR
+  sees it on screen with **Put in chat**, which types it as `/rw` into their chat box: they press Enter to pass it
+  to their raid. Nothing is sent in their name. Quicker still, without opening HAMR: type `/rwa` and the warning
+  in chat (`/rwa Moving to Ironforge`).
 - **Raid options** (bottom) swaps the left side for the raid settings, while officers filling, asks and saved raids
   stay in view: raid size and keyword, take asks from whispers and guild chat, turn off taking asks when full, and
   raid assist by rank. **More options** opens HAMR's options; **Done** brings your raid back.
@@ -151,5 +156,6 @@ using Overlord. Someone on an older version is marked: everyone filling raids to
 - `/hamr who`: everyone online with HAMR
 - `/hamr done`: which events' notes were updated, and by whom
 - `/hamr errors`: the game's last red error messages, and whether HAMR had just done something
+- `/rwa <message>`: Warn all raids (your raid, and every officer tracking your event)
 - `/hamr testcap 4`: practice run, raids full at 4 until `/reload` (`/hamr testcap off`)
 - `/hamr minimap`, `/hamr options`, `/hamr help`
