@@ -1559,6 +1559,7 @@ local function applyOptions()
   ns.autoAssist = o.autoAssist ~= false
   ns.untickFull = o.untickFull ~= false
   ns.autoRaid = o.autoRaid ~= false          -- a party you lead becomes a raid by itself (the Raid tab's tick)
+  ns.passWarnings = o.passWarnings == true          -- the others' Warn all raids said in your raid without a click
   local cap = math.floor(tonumber(o.raidCap) or 40)
   ns.raidCap = (cap >= 2 and cap <= 40) and cap or 40
   ns.assistRank = (type(o.assistRank) == "string" and trim(o.assistRank) ~= "") and trim(o.assistRank):sub(1, 30) or "Herald"
@@ -1927,7 +1928,7 @@ SlashCmdList.HAMR = function(msg)
     say("/hamr errors - the game's last red error messages, and whether HAMR did something just before")
     say("/hamr minimap - hide or show the minimap button")
     say("/hamr options - HAMR's options (also under Options > AddOns > HAMR)")
-    say("/rwa <message> - a raid warning in your raid, and for every officer tracking your event (Put in chat)")
+    say("/rwa <message> - a raid warning in your raid, and for every officer tracking your event; /rwa alone passes on the last one you got")
     say("/hamr testcap 4 - for a practice run: raids count as full at 4 until you /reload (/hamr testcap off)")
   end
 end

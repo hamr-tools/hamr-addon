@@ -93,8 +93,10 @@ Building raids, on the raid leader's word. Nothing happens unless you press some
 - **Warn all raids**: type a warning in the box under Auto convert to raid and press the button (or Enter). Your
   raid gets it at once (a raid warning if you lead or have assist). Every officer tracking the same event with HAMR
   sees it on screen with **Put in chat**, which types it as `/rw` into their chat box: they press Enter to pass it
-  to their raid. Nothing is sent in their name. Quicker still, without opening HAMR: type `/rwa` and the warning
-  in chat (`/rwa Moving to Ironforge`).
+  to their raid; or they type `/rwa` alone, which says the last warning they got in their raid. Quicker still, without
+  opening HAMR: type `/rwa` and the warning in chat (`/rwa Moving to Ironforge`). **Pass on warnings by itself**
+  (under the box, off at first, your own choice) says them in your raid without a click, when they come from a rank
+  ticked for raid assist in Raid options; anyone else's still pops up.
 - **Raid options** (bottom) swaps the left side for the raid settings, while officers filling, asks and saved raids
   stay in view: raid size and keyword, take asks from whispers and guild chat, turn off taking asks when full, and
   raid assist by rank. **More options** opens HAMR's options; **Done** brings your raid back.
@@ -156,6 +158,7 @@ using Overlord. Someone on an older version is marked: everyone filling raids to
 - `/hamr who`: everyone online with HAMR
 - `/hamr done`: which events' notes were updated, and by whom
 - `/hamr errors`: the game's last red error messages, and whether HAMR had just done something
-- `/rwa <message>`: Warn all raids (your raid, and every officer tracking your event)
+- `/rwa <message>`: Warn all raids (your raid, and every officer tracking your event); `/rwa` alone passes on
+  the last warning you got, in your raid
 - `/hamr testcap 4`: practice run, raids full at 4 until `/reload` (`/hamr testcap off`)
 - `/hamr minimap`, `/hamr options`, `/hamr help`

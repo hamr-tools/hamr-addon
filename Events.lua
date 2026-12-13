@@ -2165,7 +2165,10 @@ ui.warnHint = ui.warnBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"
 ui.warnHint:SetPoint("LEFT", 6, 0)
 ui.warnHint:SetText("Type a raid warning")
 ui.warnBtn = ui.button(106, "Warn all raids", 154, -240)
-ui.notes = ui.text("GameFontHighlightSmall", 0, -270, 260)
+-- The officer's own choice (off at first): pass the others' warnings on in your raid without a click, but only from
+-- ranks ticked for raid assist (Raid options), so not just anyone with HAMR can speak in your raid.
+ui.passTick = ui.tick(0, -266, "Pass on warnings by itself")
+ui.notes = ui.text("GameFontHighlightSmall", 0, -294, 260)
 ui.notes:SetJustifyV("TOP")
 
 ui.parent = nil
@@ -2334,6 +2337,7 @@ function ui.drawGroup(e)
   if leadsParty then ui.disbandBtn:Enable() else ui.disbandBtn:Disable() end
   if leadsParty and not IsInRaid() then ui.raidBtn:Enable() else ui.raidBtn:Disable() end
   ui.autoRaid:SetChecked(ns.autoRaid ~= false)
+  ui.passTick:SetChecked(ns.passWarnings == true)
   if not ui.capBox:HasFocus() then ui.capBox:SetText(tostring(ns.raidCap or 40)) end
   -- Your raid's card.
   local n = IsInGroup() and GetNumGroupMembers() or 1
@@ -2405,7 +2409,10 @@ function ui.warn(typed)
   local tell = typed and ns.say or function(t) ns.status:SetText(t) end
   if not typed then ui.warnBox:ClearFocus() end
   if text == "" then
-    if typed then tell("/rwa <message> - a raid warning in your raid, and for every officer tracking your event") end
+    if typed and not ui.passOn() then
+      tell("/rwa <message> - a raid warning in your raid, and for every officer tracking your event. /rwa alone passes "
+           .. "on the last warning you got, in your raid.")
+    end
     return
   end
   local e = tiedId() and events()[tiedId()]
@@ -2442,9 +2449,40 @@ ui.warnBtn:SetScript("OnEnter", function(self)
   GameTooltip:Show()
 end)
 ui.warnBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+ui.passTick:SetScript("OnClick", function(self)
+  ns.setOption("passWarnings", self:GetChecked() and true or false)
+  ns.status:SetText(self:GetChecked() and ("Warnings from the ranks ticked for raid assist (Raid options) now go out in your raid by "
+                    .. "themselves. Others still pop up for you to pass on.") or "Warnings pop up again, for you to pass on.")
+end)
+ui.passTick:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_TOP")
+  GameTooltip:AddLine("Pass on warnings by itself")
+  GameTooltip:AddLine("Another raid's Warn all raids goes out in your raid without a click, when it comes from a rank ticked for raid assist in Raid options. Off: it pops up, and you pass it on (Put in chat, or /rwa).", 1, 1, 1, true)
+  GameTooltip:Show()
+end)
+ui.passTick:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- Another officer's warning, for the event we track. Shown on screen with Put in chat, unless they're in our group
 -- (it's there already). Put in chat types it for us: we press Enter to send it, or Escape not to.
+-- The last warning we got, said in our own group (/rwa alone, or by itself with the tick). False if there's none from
+-- the last few minutes, or we're not in a group; true once it's dealt with (said, or said already).
+function ui.passOn(auto)
+  local w = ui.lastWarn
+  if not (w and GetTime() - w.at <= 300) then return false end
+  local kind = ui.warnKind()
+  if not kind then return false end
+  if w.passed then
+    if not auto then ns.say(GREY .. "Already passed on: " .. w.text .. "|r") end
+    return true
+  end
+  local say = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  if not (say and pcall(say, w.text, kind)) then return false end
+  w.passed = true
+  if StaticPopup_Hide then StaticPopup_Hide("HAMR_WARN") end
+  ns.say(GREEN .. "Passed on " .. w.from .. "'s warning in your " .. (kind == "PARTY" and "party" or "raid") .. ".|r")
+  return true
+end
+
 function ui.warnToChat()
   local w, _, slash = ui.lastWarn, ui.warnKind()
   local open = ChatFrame_OpenChat or (ChatFrameUtil and ChatFrameUtil.OpenChat)
@@ -2455,13 +2493,17 @@ end
 function ui.warned(from, text)
   if from == "" or text == "" then return end
   for n in pairs(groupNow()) do if nameKey(n) == nameKey(from) then return end end
-  ui.lastWarn = { from = from, text = text }
+  local w = ui.lastWarn
+  if w and w.from == from and w.text == text and GetTime() - w.at < 10 then return end          -- the same one again
+  ui.lastWarn = { from = from, text = text, at = GetTime() }
   ns.say(GOLD .. from .. "|r warns all raids: |cffffffff" .. text .. "|r")
   if not IsInGroup() then return end
+  local rank = rankOf(from)
+  if ns.passWarnings and rank and ns.assistTicks()[ns.lower(rank)] and ui.passOn(true) then return end
   if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
   if StaticPopupDialogs and StaticPopup_Show then
     StaticPopupDialogs.HAMR_WARN = StaticPopupDialogs.HAMR_WARN or {
-      text = "%s warns all raids:\n\n|cffffffff%s|r", button1 = "Put in chat", button2 = "Not now",
+      text = "%s warns all raids:\n\n|cffffffff%s|r\n\n(or type /rwa to pass it on)", button1 = "Put in chat", button2 = "Not now",
       OnAccept = function() ui.warnToChat() end, timeout = 120, whileDead = true, hideOnEscape = true, preferredIndex = 3,
     }
     if StaticPopup_Hide then StaticPopup_Hide("HAMR_WARN") end
